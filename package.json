@@ -1,0 +1,11 @@
+{
+  "name": "water-opportunity-radar",
+  "version": "1.0.0",
+  "description": "台灣工業廢水設備商機雷達 MVP（純前端，零依賴）",
+  "private": true,
+  "scripts": {
+    "start": "node serve.mjs 5173",
+    "test": "node --test tests/core.test.js"
+  },
+  "license": "UNLICENSED"
+}

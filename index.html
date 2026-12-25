@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>水處理商機雷達</title>
+<meta name="claude:search" content="台灣工業廢水設備的 B2B 銷售情報工具：把公開的工廠、廢水許可與處理設施資料轉成有證據、可篩選、可追蹤的商機清單。使用者選擇自己販售的產品類別，查看可解釋的優先級分數、證據信心、許可期限與下一步建議，並可匯入官方 CSV/JSON。深海藍側欄、白色資料表與琥珀色提示，類似銷售情報儀表板或 CRM 線索雷達。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side" id="side">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><circle cx="20" cy="20" r="18" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="2"/><circle cx="20" cy="20" r="11" fill="none" stroke="currentColor" stroke-opacity=".55" stroke-width="2"/><path d="M20 20 L34 9" stroke="#f2b134" stroke-width="2.5" stroke-linecap="round"/><circle cx="27" cy="14" r="3" fill="#f2b134"/><path d="M12 24c2.5 3 5.5 4 8 4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+      <div><b>水處理商機雷達</b><small>工業廢水設備 B2B 情報</small></div>
+    </div>
+    <nav id="nav" aria-label="主要導覽">
+      <a href="#overview" data-v="overview">商機總覽</a>
+      <a href="#radar" data-v="radar">商機雷達</a>
+      <a href="#watchlist" data-v="watchlist">追蹤清單<span class="pill" id="navWatch"></span></a>
+      <a href="#profile" data-v="profile">產品設定</a>
+      <a href="#sources" data-v="sources">資料來源</a>
+    </nav>
+    <div class="side-foot" id="sideFoot"></div>
+  </aside>
+  <div class="main">
+    <header class="top">
+      <button class="icon-btn menu-btn" id="menuBtn" aria-label="開啟選單" aria-expanded="false"><span></span><span></span><span></span></button>
+      <h1 id="pageTitle">商機總覽</h1>
+      <div class="top-meta" id="topMeta"></div>
+      <label class="prod-switch"><span>我的產品</span><select id="prodSwitch" aria-label="我的產品類別"></select></label>
+    </header>
+    <div class="mode-strip" id="modeStrip" role="status"></div>
+    <main id="view" tabindex="-1"><p class="loading">載入中…</p></main>
+    <footer class="foot">本工具為商業開發輔助，不是環保合規判定、工程設計或法律意見。分數代表開發優先順序，不是購買機率或違規風險；規則為待產業專家與業務回測的 MVP 規則。</footer>
+  </div>
+</div>
+<div class="drawer-bg" id="drawerBg" hidden></div>
+<aside class="drawer" id="drawer" aria-label="廠區商機詳情" hidden></aside>
+<div class="modal-bg" id="modalBg" hidden><div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="core.js"></script>
+<script src="demo.js"></script>
+<script src="sample.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

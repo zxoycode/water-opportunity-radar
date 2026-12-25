@@ -1,0 +1,195 @@
+// 執行：node --test tests/
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const C = require('../core.js');
+const D = require('../demo.js');
+const { SAMPLE_CSV } = require('../sample.js');
+
+const BASE = new Date(2026, 11, 25);
+const demo = D.build(BASE);
+const evalAll = (profile, ds = demo) => ds.facilities.map(fac => ({ fac, lead: C.evaluate(fac, profile, { base: BASE }) }));
+const byName = (rows, n) => rows.find(r => r.fac.name.includes(n));
+const prof = (patch) => Object.assign(C.defaultProfile(), patch || {});
+
+test('日期：西元、民國、8/7 碼與無法解析時保留原值', () => {
+  assert.equal(C.parseDate('2026-03-01').iso, '2026-03-01');
+  assert.equal(C.parseDate('2026/3/1').iso, '2026-03-01');
+  assert.equal(C.parseDate('20260301').iso, '2026-03-01');
+  assert.equal(C.parseDate('115/03/01').iso, '2026-03-01');
+  assert.equal(C.parseDate('1150301').iso, '2026-03-01');
+  assert.equal(C.parseDate('民國115年3月1日').iso, '2026-03-01');
+  assert.equal(C.parseDate('2026-03-01 00:00:00').iso, '2026-03-01');
+  const bad = C.parseDate('2026/13/45');
+  assert.equal(bad.iso, null); assert.equal(bad.raw, '2026/13/45');
+  assert.equal(C.parseDate('99/01/01').iso, null, '兩碼年份有歧義，不猜測');
+  assert.equal(C.parseDate('').iso, null);
+});
+
+test('CSV：BOM、引號內逗號與換行、跳脫雙引號、CRLF', () => {
+  const rows = C.parseCSV('\uFEFFa,b,c\r\n1,"x, y","he said ""hi"""\r\n2,"line1\nline2",\r\n');
+  assert.deepEqual(rows[0], ['a', 'b', 'c']);
+  assert.deepEqual(rows[1], ['1', 'x, y', 'he said "hi"']);
+  assert.deepEqual(rows[2], ['2', 'line1\nline2', '']);
+});
+
+test('JSON：支援物件陣列與 {records:[...]}', () => {
+  const a = C.parseTable('[{"EMS_NO":"X1","FAC_NAME":"甲"}]', 'a.json');
+  assert.equal(a.records.length, 1);
+  const b = C.parseTable('{"records":[{"ems_no":"X1","fac_name":"甲"},{"ems_no":"X2","fac_name":"乙"}]}', 'b.json');
+  assert.equal(b.records.length, 2);
+  assert.throws(() => C.parseTable('{"foo":1}', 'c.json'), /找不到資料陣列/);
+});
+
+test('欄位映射：大小寫差異與中文別名，並檢查必要欄位', () => {
+  const m = C.suggestMapping(['ems_no', '事業名稱', 'Address', 'per_edate']);
+  assert.equal(m.EMS_NO, 'ems_no'); assert.equal(m.FAC_NAME, '事業名稱'); assert.equal(m.ADDRESS, 'Address'); assert.equal(m.PER_EDATE, 'per_edate');
+  assert.equal(C.validateMapping({ EMS_NO: 'x' }).ok, false);
+  assert.equal(C.validateMapping(m).ok, true);
+});
+
+test('Big5 編碼可解碼', () => {
+  // 「事業名稱」的 Big5 位元組
+  const big5 = Buffer.from([0xa8, 0xc6, 0xb7, 0x7e, 0xa6, 0x57, 0xba, 0xd9]);
+  assert.equal(C.decodeBuffer(big5).text, '事業名稱');
+  assert.equal(C.decodeBuffer(Buffer.from('\uFEFF事業名稱', 'utf8')).encoding, 'UTF-8');
+});
+
+test('匯入格式樣本：去重、無效列、衝突、未解析日期、缺單位、座標與候選關聯都被辨識', () => {
+  const t = C.parseTable(SAMPLE_CSV, 'sample.csv');
+  const ds = C.buildImportDataset(t.records, C.suggestMapping(t.headers), { sourceName: 't', sourceUrl: 'javascript:alert(1)', dataDate: '2026-12-01' }, 1);
+  const q = ds.quality;
+  assert.equal(q.totalRows, 10); assert.equal(q.duplicateRows, 1); assert.equal(q.invalidRows, 1);
+  assert.equal(q.facilities, 4, '多列對應同一廠區時只算一家');
+  assert.equal(q.permitConflicts, 1); assert.equal(q.unparsedDates, 1); assert.equal(q.missingUnits, 2);
+  assert.equal(q.badCoords, 1); assert.equal(q.candidateKeys, 1);
+  assert.equal(ds.sourceUrl, '', '非 https 網址不可成為連結');
+  const a = ds.facilities.find(f => f.emsNo === 'SAMPLE-0001');
+  assert.equal(a.units.length, 3); assert.ok(a.units.some(u => u.name === '混凝沉澱, 二段'));
+  assert.equal(a.county, '桃園市');
+  assert.equal(a.units[0].waterUnit, '', '未確認單位時不填單位');
+  assert.equal(ds.facilities.every(f => !f.isDemo), true);
+});
+
+test('統編以字串保存並保留前導零', () => {
+  const recs = [{ EMS_NO: 'Z1', FAC_NAME: '甲', ADDRESS: '臺中市西屯區', BAN: '00123456' }];
+  const ds = C.buildImportDataset(recs, { EMS_NO: 'EMS_NO', FAC_NAME: 'FAC_NAME', ADDRESS: 'ADDRESS', BAN: 'BAN' }, {}, 1);
+  assert.equal(ds.facilities[0].ban, '00123456');
+});
+
+test('示範資料：至少 20 個、全部 DEMO 前綴、不含網址、與匯入不同資料集 ID', () => {
+  assert.ok(demo.facilities.length >= 20);
+  assert.equal(demo.id, 'demo-v1'); assert.equal(demo.kind, 'demo');
+  demo.facilities.forEach(f => {
+    assert.ok(f.name.startsWith('示範'));
+    assert.ok(!f.emsNo || f.emsNo.startsWith('DEMO-'));
+    assert.ok(f.ban.startsWith('DEMO-'));
+    assert.equal(f.isDemo, true);
+    f.sources.forEach(s => assert.equal(s.url, ''));
+    f.events.forEach(e => assert.equal(e.source.url, ''));
+  });
+  assert.equal(demo.quality.duplicateRows, 1, '示範中的重複列被去除');
+  const j = demo.facilities.filter(f => f.ban === 'DEMO-B010');
+  assert.equal(j.length, 2, '同企業兩個廠區保持分開');
+});
+
+test('許可規則：到期、已展延、已過期待確認、日期缺失', () => {
+  const rows = evalAll(prof({ productId: 'consulting' }));
+  const s = byName(rows, '肉品 S').lead; assert.equal(s.permit.state, 'expiring'); assert.ok(s.activeSignals.some(x => x.type === 'permit'));
+  const e = byName(rows, '化工 E').lead; assert.equal(e.permit.state, 'renewed'); assert.ok(!e.signals.some(x => x.type === 'permit'));
+  const d = byName(rows, '染整 D').lead; assert.equal(d.permit.state, 'expired');
+  assert.ok(d.breakdown.find(b => b.key === 'time').got === 0, '過期不加分');
+  const f = byName(rows, '造紙 F').lead; assert.equal(f.permit.state, 'unknown');
+});
+
+test('同一許可期限訊號不會讓所有產品都高分', () => {
+  const s1 = byName(evalAll(prof({ productId: 'consulting' })), '肉品 S').lead;
+  const s2 = byName(evalAll(prof({ productId: 'media' })), '肉品 S').lead;
+  assert.ok(s1.score >= 75);
+  assert.ok(s2.score <= 49, '濾材類別沒有匹配證據，上限 49');
+  assert.equal(s2.matchLevel, 'none');
+});
+
+test('計畫事件：已完成／已停止不計分；審查中仍保留限制說明', () => {
+  const rows = evalAll(prof());
+  const g = byName(rows, '電鍍 G').lead;
+  assert.ok(g.signals.some(x => x.type === 'project' && !x.active));
+  assert.notEqual(g.matchLevel, 'explicit');
+  const a = byName(rows, '金屬加工 A').lead;
+  assert.equal(a.matchLevel, 'explicit'); assert.equal(a.tier, 'priority');
+  assert.ok(a.signals.find(x => x.type === 'project').limit.includes('不代表已核准'));
+});
+
+test('趨勢：同單位 3 期以上才計算；不同單位、缺單位不生成趨勢', () => {
+  const rows = evalAll(prof({ productId: 'om' }));
+  const b = byName(rows, '食品加工 B').lead; assert.ok(b.activeSignals.some(x => x.type === 'trend'));
+  const l = byName(rows, '飲料 L').lead; assert.ok(!l.signals.some(x => x.type === 'trend')); assert.ok(l.notes.some(n => n.includes('單位不一致')));
+  const m = byName(rows, '光電 M').lead; assert.ok(!m.signals.some(x => x.type === 'trend')); assert.ok(m.notes.some(n => n.includes('缺少單位')));
+  const r = byName(rows, '陶瓷 R').lead; assert.ok(!r.signals.some(x => x.type === 'trend'), '持平不算上升');
+});
+
+test('分數 0–100、分項加總一致；資料過舊上限 59 且信心低', () => {
+  for (const p of C.PRODUCTS) {
+    evalAll(prof({ productId: p.id })).forEach(({ lead }) => {
+      assert.ok(lead.score >= 0 && lead.score <= 100);
+      assert.equal(lead.rawScore, lead.breakdown.reduce((s, b) => s + b.got, 0));
+      lead.breakdown.forEach(b => assert.ok(b.got <= b.max));
+      if (lead.matchLevel === 'none' || lead.matchLevel === 'industry') assert.ok(lead.score <= 49);
+    });
+  }
+  const k = byName(evalAll(prof({ productId: 'consulting' })), '畜牧 K').lead;
+  assert.equal(k.confidence, '低'); assert.ok(k.score <= 59); assert.ok(k.caps.length);
+});
+
+test('產品設定：地區、產業、排除關鍵字與最小規模造成排除並說明原因', () => {
+  const rows = evalAll(prof({ regions: ['桃園市'], excludes: ['紡織'], minScale: { value: 400, unit: 'CMD' } }));
+  const inc = rows.filter(r => !r.lead.excluded.length).map(r => r.fac.name);
+  assert.deepEqual(inc.sort(), ['示範印刷電路板 C 廠']);
+  assert.ok(byName(rows, '金屬加工 A').lead.excluded.some(x => x.includes('規模低於')));
+  assert.ok(byName(rows, '紡織 I').lead.excluded.some(x => x.includes('排除關鍵字')));
+  assert.ok(byName(rows, '食品加工 B').lead.excluded.includes('不在服務地區'));
+  // 單位不同時不套用規模條件
+  const rows2 = evalAll(prof({ minScale: { value: 99999, unit: 'CMH' } }));
+  assert.equal(rows2.filter(r => r.lead.excluded.length).length, 0);
+});
+
+test('篩選、排序與聚合一致', () => {
+  const rows = evalAll(prof());
+  const none = () => null;
+  const pri = C.filterRows(rows, { tier: 'priority' }, none);
+  assert.ok(pri.length >= 2 && pri.every(r => r.lead.score >= 75));
+  const ty = C.filterRows(rows, { tier: 'priority', county: '桃園市' }, none);
+  assert.ok(ty.length >= 1 && ty.every(r => r.fac.county === '桃園市'));
+  assert.equal(C.filterRows(rows, { q: 'DEMO-E0001' }, none).length, 1);
+  assert.equal(C.filterRows(rows, { q: '不存在的字' }, none).length, 0);
+  const sorted = C.sortRows(rows, 'score', 'desc');
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i - 1].lead.score >= sorted[i].lead.score);
+  const starredId = rows[3].fac.key;
+  const st = C.filterRows(rows, { watch: 'starred' }, f => f.key === starredId ? { starred: true } : null);
+  assert.equal(st.length, 1);
+  const counts = C.countBy(rows, r => r.fac.county);
+  assert.equal(counts.reduce((s, x) => s + x[1], 0), rows.length);
+});
+
+test('CSV 匯出：UTF-8 BOM、標示資料模式、防公式注入', () => {
+  assert.equal(C.csvCell('=1+1'), "'=1+1");
+  assert.equal(C.csvCell('@SUM(A1)'), "'@SUM(A1)");
+  assert.equal(C.csvCell('-12.5'), '-12.5');
+  assert.equal(C.csvCell('a,b'), '"a,b"');
+  const csv = C.leadsCSV(evalAll(prof()).slice(0, 3), demo, () => null);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes('示範資料（虛構，非真實工廠）'));
+  assert.equal(csv.trim().split('\r\n').length, 4);
+});
+
+test('Markdown 摘要包含分數拆解、證據、限制與資料模式', () => {
+  const r = byName(evalAll(prof()), '金屬加工 A');
+  const md = C.leadMarkdown(r.fac, r.lead, demo, { status: '已聯繫', note: '測試', remind: '2027-01-05' });
+  ['示範資料', '產品匹配度', '限制：', '建議下一步', '已聯繫', '不是環保合規判定'].forEach(s => assert.ok(md.includes(s), s));
+});
+
+test('樣本 CSV 檔與程式內建樣本一致', () => {
+  const file = fs.readFileSync(path.join(__dirname, '..', 'samples', 'sample_ems_s_03_format.csv'), 'utf8');
+  assert.equal(file.replace(/^\uFEFF/, ''), SAMPLE_CSV);
+});

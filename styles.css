@@ -203,7 +203,7 @@ svg.chart text{font:12px var(--num);fill:var(--muted)}
 .tabs button[aria-pressed=true]{background:var(--sea);color:#fff;border-color:var(--sea)}
 .wcard{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start}
 .wcard .ctl{display:grid;grid-template-columns:150px 160px;gap:8px}
-.due{border-left:4px solid #f2b134}
+.due{background:var(--amber-bg);border-color:#f2b134}
 
 /* 設定 */
 .prods{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}

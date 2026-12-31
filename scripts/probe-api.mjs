@@ -1,45 +1,31 @@
-// 暫時的診斷腳本：量測環境部 API 的總筆數、速度與可用參數。不輸出金鑰。
+// 暫時的診斷腳本（第二輪）：量測日期篩選後的筆數與只取必要欄位的速度。不輸出金鑰。
 const KEY = process.env.MOENV_API_KEY;
-const API = 'https://data.moenv.gov.tw/api/v2/';
-async function get(ds, params) {
-  const u = new URL(API + ds);
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, String(v));
+const API = 'https://data.moenv.gov.tw/api/v2/ems_s_03';
+const FIELDS = 'ems_no,fac_name,address,ban,per_no,per_type,per_sdate,per_edate,per_item,per_water,per_recycle,let,let_watertype,emi_sdate,emi_edate,emi_water,emi_waterunit,emi_item,emi_value,emi_units,longitude,latitude';
+async function get(params) {
+  const u = new URL(API);
+  for (const [k, v] of Object.entries({ format: 'json', ...params })) u.searchParams.set(k, String(v));
   u.searchParams.set('api_key', KEY);
   const t = Date.now();
-  try {
-    const res = await fetch(u, { signal: AbortSignal.timeout(120000) });
-    const text = await res.text();
-    let n = null, first = null, last = null, keys = null, total = null;
-    try {
-      const j = JSON.parse(text);
-      const recs = Array.isArray(j) ? j : (j.records || []);
-      n = recs.length; first = recs[0]; last = recs[recs.length - 1];
-      keys = Array.isArray(j) ? '(array)' : Object.keys(j).join(',');
-      total = j.total ?? null;
-    } catch { n = 'not-json'; }
-    return { ms: Date.now() - t, status: res.status, bytes: text.length, n, keys, total, first, last, head: n === 'not-json' ? text.slice(0, 200) : undefined };
-  } catch (e) { return { ms: Date.now() - t, error: e.message }; }
+  const res = await fetch(u, { signal: AbortSignal.timeout(120000) });
+  const text = await res.text();
+  let recs = []; try { recs = JSON.parse(text); } catch { return { ms: Date.now() - t, err: text.slice(0, 120) }; }
+  return { ms: Date.now() - t, bytes: text.length, n: recs.length, recs };
 }
-const pick = r => r && { ems_no: r.ems_no, emi_sdate: r.emi_sdate, emi_item: r.emi_item, per_type: r.per_type };
-const show = (label, r) => console.log(label, JSON.stringify({ ...r, first: pick(r.first), last: pick(r.last) }));
-
-for (const ds of ['ems_s_03', 'eia_p_12']) {
-  console.log('=====', ds);
-  const base = { format: 'json' };
-  show('limit=1000 offset=0', await get(ds, { ...base, limit: 1000, offset: 0 }));
-  show('limit=1000 offset=1000', await get(ds, { ...base, limit: 1000, offset: 1000 }));
-  for (const L of [5000, 20000]) show('limit=' + L, await get(ds, { ...base, limit: L, offset: 0 }));
-  // 二分搜尋最後一筆的 offset（limit=1）
-  let lo = 0, hi = 1;
-  while (hi < 50_000_000) { const r = await get(ds, { ...base, limit: 1, offset: hi }); if (r.n > 0) { lo = hi; hi *= 2; } else break; }
-  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); const r = await get(ds, { ...base, limit: 1, offset: mid }); if (r.n > 0) lo = mid; else hi = mid; }
-  console.log('估計總筆數 ≈', lo + 1);
-  if (ds === 'ems_s_03') {
-    show('sort=emi_sdate desc', await get(ds, { ...base, limit: 3, sort: 'emi_sdate desc' }));
-    show('sort=emi_sdate asc', await get(ds, { ...base, limit: 3, sort: 'emi_sdate asc' }));
-    show('filters=emi_item,EQ,pH值', await get(ds, { ...base, limit: 1000, filters: 'emi_item,EQ,pH值' }));
-    show('filters=emi_sdate,GR,2025-01-01', await get(ds, { ...base, limit: 1000, filters: 'emi_sdate,GR,2025-01-01' }));
-    show('fields=ems_no,emi_sdate', await get(ds, { ...base, limit: 1000, fields: 'ems_no,emi_sdate' }));
-    show('format=csv limit=1000', await get(ds, { format: 'csv', limit: 1000, offset: 0 }));
-  }
+async function count(extra) {
+  let lo = -1, hi = 1;
+  while (hi < 50_000_000) { const r = await get({ ...extra, limit: 1, offset: hi }); if (r.n > 0) { lo = hi; hi *= 2; } else break; }
+  if (lo < 0) { const r = await get({ ...extra, limit: 1, offset: 0 }); return r.n > 0 ? 1 : 0; }
+  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); const r = await get({ ...extra, limit: 1, offset: mid }); if (r.n > 0) lo = mid; else hi = mid; }
+  return lo + 1;
+}
+for (const f of ['emi_sdate,GR,2022-12-31', 'emi_sdate,GT,2022-12-31', 'emi_sdate,GR,2024-12-31', 'emi_sdate,LE,2022-12-31']) {
+  const r = await get({ limit: 1000, filters: f, fields: 'emi_sdate' });
+  const dates = r.recs ? r.recs.map(x => x.emi_sdate).sort() : [];
+  console.log('filter', f, '→ 筆數 ≈', await count({ filters: f }), '| 樣本日期範圍', dates[0], '~', dates[dates.length - 1], r.err || '');
+}
+for (const p of [{ fields: FIELDS }, { fields: FIELDS, filters: 'emi_sdate,GR,2022-12-31' }]) {
+  const ms = []; let bytes = 0;
+  for (const off of [0, 1000, 2000, 50000, 300000]) { const r = await get({ ...p, limit: 1000, offset: off }); ms.push(r.ms); bytes = r.bytes; }
+  console.log('速度', JSON.stringify(p).slice(0, 60), '每頁毫秒', ms.join(','), '| 每頁大小', bytes);
 }

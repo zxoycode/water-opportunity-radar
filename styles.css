@@ -50,11 +50,14 @@ nav a[aria-current=page] .pill{background:var(--sea);color:#fff}
 .top-meta{display:flex;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 .top-meta span{white-space:nowrap}
 .prod-switch{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
+.prod-switch>span{flex:none}
+.prod-switch select{width:auto;max-width:260px}
 .prod-switch select{min-width:200px}
 .icon-btn.menu-btn{display:none}
 .mode-strip{padding:8px clamp(16px,3vw,32px);font-size:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .mode-strip.demo{background:var(--amber-bg);color:var(--amber)}
 .mode-strip.import{background:var(--green-bg);color:var(--green)}
+.mode-strip.official{background:var(--hi);color:var(--sea2)}
 .mode-strip b{font-weight:700}
 main{padding:clamp(16px,2.6vw,28px) clamp(16px,3vw,32px) 40px;flex:1;outline:none;max-width:1400px;width:100%}
 .foot{font-size:13px;color:var(--muted);padding:16px clamp(16px,3vw,32px) 24px;border-top:1px solid var(--line)}
@@ -63,6 +66,7 @@ main{padding:clamp(16px,2.6vw,28px) clamp(16px,3vw,32px) 40px;flex:1;outline:non
 .badge{display:inline-flex;align-items:center;gap:4px;border-radius:6px;padding:1px 8px;font-size:13px;font-weight:500;white-space:nowrap;line-height:1.7}
 .b-demo{background:var(--amber-bg);color:var(--amber)}
 .b-import{background:var(--green-bg);color:var(--green)}
+.b-official{background:var(--sea);color:#fff}
 .t-priority{background:var(--sea);color:#fff}
 .t-review{background:var(--hi);color:var(--sea2)}
 .t-low{background:light-dark(#eef1f3,#18262f);color:var(--muted)}
@@ -176,6 +180,13 @@ table.os .btn{white-space:nowrap}
 .pc[aria-pressed=true]{outline:3px solid #f2b134;outline-offset:1px}
 .dr-pcs{margin-top:8px}
 
+/* 環評追蹤 */
+table.eia{min-width:1080px}
+table.eia td:nth-child(2){min-width:260px}
+table.eia td:nth-child(7){min-width:170px}
+table.eia tr.off td{color:var(--muted)}
+table.eia tr.off .nm{text-decoration:line-through;color:var(--muted)}
+
 /* 表格 */
 table{border-collapse:collapse;width:100%;background:var(--panel)}
 th,td{padding:10px 10px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);font-size:14px}
@@ -282,6 +293,7 @@ svg.chart text{font:12px var(--num);fill:var(--muted)}
   table{font-size:13px}
   table.wide.stack{min-width:0}
   table.os.stack{min-width:0}
+  table.eia.stack{min-width:0}
   .pcs{grid-template-columns:repeat(3,minmax(0,1fr))}
   .stack td:has(.pcs){padding-inline-start:10px}
   .stack td:has(.pcs)::before{float:none;display:block;width:auto;margin:0 0 4px}

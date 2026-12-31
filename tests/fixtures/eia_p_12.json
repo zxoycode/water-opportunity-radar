@@ -1,0 +1,75 @@
+{
+ "total": "5",
+ "records": [
+  {
+   "docno": "TEST-1130001",
+   "examorg": "環境部",
+   "baseloc": "桃園市觀音區",
+   "doctype": "環境影響說明書",
+   "developtype": "工廠之設立",
+   "title": "測試虛構甲化工二期擴建計畫環境影響說明書",
+   "developer": "測試虛構甲化工股份有限公司",
+   "adminorg": "經濟部",
+   "examprogress": "審查中",
+   "supervisoryauthoritycode": "0",
+   "basearea": "3.2",
+   "paymentdate": "2026-10-15"
+  },
+  {
+   "docno": "TEST-1130002",
+   "examorg": "環境部",
+   "baseloc": "新竹市東區",
+   "doctype": "環境影響說明書",
+   "developtype": "工廠之設立",
+   "title": "測試虛構乙電子擴廠計畫",
+   "developer": "測試虛構乙電子股份有限公司",
+   "adminorg": "經濟部",
+   "examprogress": "審查中",
+   "supervisoryauthoritycode": "0",
+   "basearea": "5",
+   "paymentdate": "2026-08-01"
+  },
+  {
+   "docno": "TEST-1130003",
+   "examorg": "臺中市政府",
+   "baseloc": "臺中市大甲區",
+   "doctype": "環境影響說明書",
+   "developtype": "工廠之設立",
+   "title": "測試虛構丙食品新設工廠開發計畫",
+   "developer": "測試虛構丙食品有限公司",
+   "adminorg": "經濟部",
+   "examprogress": "有條件通過環境影響評估審查",
+   "supervisoryauthoritycode": "0",
+   "basearea": "2",
+   "paymentdate": "2026-05-20"
+  },
+  {
+   "docno": "TEST-1130004",
+   "examorg": "環境部",
+   "baseloc": "臺南市新營區",
+   "doctype": "環境影響說明書",
+   "developtype": "道路之開發",
+   "title": "測試虛構快速道路延伸計畫",
+   "developer": "測試虛構工程處",
+   "adminorg": "交通部",
+   "examprogress": "審查中",
+   "supervisoryauthoritycode": "0",
+   "basearea": "40",
+   "paymentdate": "2026-04-01"
+  },
+  {
+   "docno": "TEST-1130005",
+   "examorg": "環境部",
+   "baseloc": "高雄市大社區",
+   "doctype": "環境影響說明書",
+   "developtype": "工廠之設立",
+   "title": "測試虛構丁石化擴建計畫",
+   "developer": "測試虛構丁石化股份有限公司",
+   "adminorg": "經濟部",
+   "examprogress": "開發單位撤回",
+   "supervisoryauthoritycode": "0",
+   "basearea": "8",
+   "paymentdate": "2025-02-01"
+  }
+ ]
+}

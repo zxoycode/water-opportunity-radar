@@ -1,0 +1,46 @@
+# 每天早上檢查環境部公開資料；有變更才提交到 data/。
+# 需要先在 repo 的 Settings → Secrets and variables → Actions 新增 MOENV_API_KEY。
+name: 每日更新官方資料
+
+on:
+  schedule:
+    - cron: '0 23 * * *'   # UTC 23:00 = 台灣時間每天 07:00
+  workflow_dispatch: {}     # 也可以在 Actions 頁面手動執行
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 先跑測試，確保計分規則正常
+        run: node --test tests/core.test.js
+
+      - name: 抓取環境部資料（許可＋環評）
+        env:
+          MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
+        run: node scripts/fetch-official.mjs
+
+      - name: 有變更才提交
+        run: |
+          if [ -n "$(git status --porcelain data/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/
+            git commit -m "自動更新官方資料 $(date -u +%F)"
+            git push
+          else
+            echo "官方資料沒有變更，不提交。"
+          fi

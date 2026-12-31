@@ -24,6 +24,7 @@ npm test       # 18 項核心邏輯測試
 |---|---|
 | 商機總覽 | 4 張可點統計卡、優先級分布、訊號類型與縣市分布、前 5 名、近期事件 |
 | 一站式總覽 | 同時用 6 種服務類別各自評分，每家工廠一列、6 個分數色塊；依「商機數（≥50 分的類別數）」排序，可篩選商機數、必含類別、縣市、收藏，匯出 CSV。點色塊直接看該類別的計分理由。適合什麼都能接的顧問或整合商 |
+| 環評追蹤 | 環評書件（擴建／新設／改善）清單：依開發單位名稱＋縣市對應到廠區（唯一符合才計分）、標出「尚無排放許可資料」的可能新廠、同公司多廠區待確認、已撤回／結案；可搜尋、篩選、匯出 CSV |
 | 商機雷達 | 搜尋（名稱／統編／管制編號／關鍵字）、8 種篩選、排序、分頁、匯出 CSV |
 | 廠區詳情 | 頂部「各服務類別分數」可切換類別；分項計分、證據信心、原始欄位與限制、時間線、處理單元、申報歷史圖、下一步、收藏／狀態／備註／提醒、匯出 Markdown／列印版 HTML |
 | 追蹤清單 | 依狀態分類（待研究／已聯繫／有興趣／不適合／已封存）、到期提醒（僅在 App 內顯示） |
@@ -39,17 +40,44 @@ npm test       # 18 項核心邏輯測試
 
 **本 repo 沒有使用任何真實資料。**
 
+## 自動更新官方資料（GitHub 排程）
+
+`.github/workflows/update-data.yml` 每天台灣時間 07:00 執行 `scripts/fetch-official.mjs`：
+
+1. 透過環境部 API 抓「水污染源許可及申報資料」（EMS_S_03，官方約每 3 個月更新）與「環評書件」（EIA_P_12，不定期）。
+2. 用同一套匯入檢核與計分規則處理，環評案以「開發單位名稱＋縣市」對應到廠區。
+3. **只有資料變了才更新** `data/official.js`（網頁直接載入）與 `data/official-meta.json`，並自動提交。超過 30 天沒變時只更新「上次檢查時間」。
+4. 網頁偵測到官方資料時，預設顯示「環境部公開資料」模式；仍可在「資料來源」切回示範或手動匯入。
+
+### 第一次設定（只要做一次）
+
+1. 到 <https://data.moenv.gov.tw> 註冊會員，取得 API 金鑰（免費）。
+2. GitHub repo → Settings → Secrets and variables → Actions → New repository secret，名稱 `MOENV_API_KEY`，值貼上金鑰。金鑰只存在 GitHub，不會寫進程式或資料檔。
+3. 排程只會在預設分支（main）上執行，所以相關程式要在 main 上。
+4. 到 Actions → 「每日更新官方資料」→ Run workflow，可立即手動跑一次確認。
+
+本機測試（不連網）：`OFFLINE_FIXTURES=tests/fixtures OUT_DIR=/tmp/wr node scripts/fetch-official.mjs`（`tests/fixtures` 是虛構測試資料）。
+
+### 給其他人看
+
+- **GitHub Pages**（推薦）：Settings → Pages → Deploy from a branch → `main` / root。網址固定，每次資料更新後自動換新。注意：免費方案只有公開 repo 能開 Pages，且 Pages 網站任何拿到網址的人都看得到（內容是政府公開資料與虛構示範資料；收藏、備註只存在各自的瀏覽器）。
+- **私人 repo**：協作者下載 repo 後直接用瀏覽器打開 `index.html` 即可（資料檔是 `.js`，不需要伺服器）；要看新資料時重新下載或 `git pull`。
+
 ## 檔案
 
 | 檔案 | 說明 |
 |---|---|
-| `core.js` | 核心邏輯：日期解析、CSV/JSON 解析、欄位映射、匯入正規化與去重、產品匹配、商機規則、計分、信心、篩選、CSV／Markdown 匯出 |
+| `core.js` | 核心邏輯：日期解析、CSV/JSON 解析、欄位映射、匯入正規化與去重、產品匹配、商機規則、計分、信心、一站式彙總、環評分類與廠區比對、篩選、CSV／Markdown 匯出 |
 | `demo.js` | 示範資料產生器 |
 | `sample.js` | 匯入格式樣本 |
-| `app.js` | 介面（六個頁面、詳情抽屜、本機儲存） |
+| `app.js` | 介面（八個頁面、詳情抽屜、本機儲存） |
 | `styles.css` | 樣式（桌機／平板／手機、淺色／深色） |
 | `tests/core.test.js` | Node 內建測試 |
 | `serve.mjs` | 零依賴本機伺服器 |
+| `scripts/fetch-official.mjs` | 抓取環境部資料並產生 `data/official.js` |
+| `.github/workflows/update-data.yml` | 每日排程 |
+| `data/official.js` | 自動產生的官方資料（初始為空的佔位檔） |
+| `tests/fixtures/` | 虛構的官方格式測試資料 |
 
 ## 評分（MVP 規則，待回測）
 

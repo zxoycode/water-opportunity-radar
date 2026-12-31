@@ -297,6 +297,99 @@
     };
   }
 
+  /* ---------------- 環評書件（環境部 EIA_P_12） ----------------
+   * 官方欄位：docno 案號、title 書件名稱、developer 開發單位、baseloc 基地位置、doctype 書件類別、
+   * developtype 計畫類別、examprogress 審查進度、examorg 環評主管機關、adminorg 目的事業主管機關、
+   * basearea 基地面積（公頃）、paymentdate 繳費日期。沒有統一編號，所以與廠區只能用「開發單位名稱 + 縣市」做候選比對。
+   */
+  const EIA_KEYS = {
+    docno: ['docno', '案號'], title: ['title', '書件名稱'], developer: ['developer', '開發單位'], baseloc: ['baseloc', '基地位置'],
+    doctype: ['doctype', '書件類別'], developtype: ['developtype', '計畫類別'], progress: ['examprogress', '審查進度'],
+    examorg: ['examorg', '環評主管機關'], adminorg: ['adminorg', '目的事業主管機關'], area: ['basearea', '基地面積（公頃）', '基地面積'], paydate: ['paymentdate', '繳費日期']
+  };
+  const EIA_INDUSTRIAL = ['工廠', '廠', '工業區', '產業園區', '科學園區', '園區', '製程', '產線', '產能', '擴廠', '擴建', '增設', '增產', '廢水', '污水', '處理場', '電廠', '石化', '化工', '煉', '鋼', '紙', '半導體', '面板', '電子', '晶圓', '金屬', '電鍍', '印染', '染整', '食品', '製藥'];
+  const EIA_NONINDUSTRIAL = ['道路', '公路', '快速道路', '捷運', '鐵路', '住宅', '社區', '大樓', '集合住宅', '遊樂', '高爾夫', '機場', '土石採取', '砂石', '墓', '殯葬', '風景區', '海水浴場'];
+  const EIA_INACTIVE = ['撤回', '駁回', '退回', '不應開發', '不予開發', '廢止', '註銷', '結案', '撤銷'];
+  function pickField(r, cands) {
+    const keys = Object.keys(r); const want = cands.map(hnorm);
+    const k = keys.find(x => want.includes(hnorm(x)));
+    return k == null || r[k] == null ? '' : String(r[k]).trim();
+  }
+  function eiaType(text) {
+    if (/擴建|擴廠|增設|增產|擴充|新增產線|產能提升/.test(text)) return 'expansion';
+    if (/改善|汰換|更新|改建/.test(text)) return 'improvement';
+    if (/新設|新建|設置|興建|開發計畫/.test(text)) return 'new';
+    if (/變更/.test(text)) return 'improvement';
+    return 'other';
+  }
+  /** 把官方 EIA_P_12 原始列轉成統一格式；industrial 標示是否像工業／廢水相關案件（關鍵字推論）。 */
+  function normalizeEia(records) {
+    const out = []; const seen = new Set();
+    (records || []).forEach(r => {
+      const g = {}; Object.keys(EIA_KEYS).forEach(k => { g[k] = pickField(r, EIA_KEYS[k]); });
+      if (!g.title && !g.docno) return;
+      const sig = g.docno + '|' + g.title;
+      if (seen.has(sig)) return; seen.add(sig);
+      const text = [g.title, g.developtype, g.doctype].join(' ');
+      const loc = extractCounty(g.baseloc);
+      const pd = parseDate(g.paydate);
+      const nonInd = hits(text, EIA_NONINDUSTRIAL).length > 0;
+      const ind = hits(text, EIA_INDUSTRIAL).length > 0;
+      out.push({
+        docno: g.docno, title: g.title, developer: g.developer, baseloc: g.baseloc, county: loc.county, district: loc.district,
+        doctype: g.doctype, developtype: g.developtype, progress: g.progress, examorg: g.examorg, adminorg: g.adminorg, area: g.area,
+        date: pd.iso, dateRaw: pd.raw, type: eiaType(text),
+        industrial: ind && !nonInd,
+        inactive: hits(g.progress, EIA_INACTIVE).length > 0
+      });
+    });
+    return out;
+  }
+  /** 公司名稱正規化：全半形、臺/台、去空白與「股份有限公司／有限公司／公司」等字尾。 */
+  function normCompany(s) {
+    return toHalf(String(s || '')).replace(/\s+/g, '').replace(/臺/g, '台').replace(/[()（）]/g, '')
+      .replace(/股份有限公司|有限公司|公司$/g, '').toUpperCase();
+  }
+  /**
+   * 把環評案掛到廠區上（成為計畫事件）。保守比對：開發單位正規化後至少 4 字，且是廠區名稱的開頭或被包含；
+   * 若有縣市則需同縣市；同時符合多個廠區時不掛（列為「多個候選」），避免把一個擴建案算到同公司所有工廠。
+   */
+  function attachEia(ds, items) {
+    const facs = ds.facilities.map(f => ({ f, n: normCompany(f.company || f.name) }));
+    let matched = 0, ambiguous = 0, none = 0;
+    items.forEach(it => {
+      it.matchFacIds = []; it.candidateFacIds = [];
+      const dev = normCompany(it.developer);
+      if (dev.length >= 4) {
+        let cands = facs.filter(x => x.n.startsWith(dev) || (dev.length >= 6 && x.n.includes(dev)));
+        if (it.county) cands = cands.filter(x => !x.f.county || x.f.county === it.county);
+        if (cands.length === 1) it.matchFacIds = [cands[0].f.id];
+        else if (cands.length > 1) it.candidateFacIds = cands.slice(0, 8).map(x => x.f.id);
+      }
+      it.matchState = it.matchFacIds.length ? 'matched' : it.candidateFacIds.length ? 'ambiguous' : 'none';
+      if (it.matchState === 'matched') {
+        matched++;
+        const f = ds.facilities.find(x => x.id === it.matchFacIds[0]);
+        f.events.push({
+          type: it.type === 'other' ? 'new' : it.type, title: it.title, date: it.date,
+          status: it.inactive ? '已停止' : (it.progress || '審查進度未知'),
+          excerpt: [it.doctype, it.developtype, '開發單位：' + (it.developer || '未提供'), '基地：' + (it.baseloc || '未提供'), '審查進度（原文）：' + (it.progress || '未提供')].filter(Boolean).join('｜'),
+          source: { label: '環評書件查詢系統（案號 ' + (it.docno || '未提供') + '）', url: 'https://eiadoc.moenv.gov.tw/' },
+          eia: true, nameMatched: true
+        });
+      } else if (it.matchState === 'ambiguous') ambiguous++; else none++;
+    });
+    ds.eia = { items, matched, ambiguous, none };
+    if (ds.quality) ds.quality.hasEvents = matched > 0;
+    return ds;
+  }
+  /** 給匯出用的資料模式文字。 */
+  function modeText(ds) {
+    if (ds.kind === 'demo') return '示範資料（虛構，非真實工廠）';
+    if (ds.kind === 'official') return '環境部公開資料（自動抓取，未經人工核對）';
+    return '使用者匯入資料（未經本工具驗證）';
+  }
+
   /* ---------------- 產品與設定 ---------------- */
   const PRODUCTS = [
     { id: 'sludge', short: '污泥', name: '污泥脫水及壓濾', keywords: ['污泥', '脫水', '壓濾', '濃縮', '帶濾', '離心'] },
@@ -536,6 +629,7 @@
       if (match.level !== 'explicit' && match.level !== 'unit') mid.push('產品關聯為推論');
       if (ps.state === 'unknown' && match.level !== 'explicit') mid.push('許可日期未解析');
       if (ps.state === 'expired') mid.push('許可狀態待確認');
+      if (relevantActiveEvent && relevantActiveEvent.nameMatched) mid.push('環評案以開發單位名稱比對到此廠區，需確認是否為同一廠區');
       if (mid.length) { confidence = '中'; cr.push(...mid); }
       else { confidence = '高'; cr.push('來源可追溯、身分清楚、與產品有直接證據'); }
     }
@@ -659,7 +753,7 @@
     return '\uFEFF' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   }
   function leadsCSV(rows, ds, watchOf) {
-    const mode = ds.kind === 'demo' ? '示範資料（虛構，非真實工廠）' : '使用者匯入資料（未經本工具驗證）';
+    const mode = modeText(ds);
     const header = ['資料模式', '資料日期', '工廠／廠區', '縣市', '行政區', '產業', '管制事業編號', '統一編號', '產品方向', '優先級分數', '等級', '證據信心', '主要訊號', '許可截止日', '許可狀態', '下一步建議', '收藏', '業務狀態', '備註', '提醒日期'];
     const body = rows.map(({ fac, lead }) => {
       const w = watchOf(fac) || {};
@@ -669,7 +763,7 @@
     return toCSV(header, body);
   }
   function bundleCSV(rows, ds, watchOf) {
-    const mode = ds.kind === 'demo' ? '示範資料（虛構，非真實工廠）' : '使用者匯入資料（未經本工具驗證）';
+    const mode = modeText(ds);
     const header = ['資料模式', '資料日期', '工廠／廠區', '縣市', '行政區', '產業', '管制事業編號', '統一編號', '商機數（≥50 分）', '優先研究類別數',
       ...PRODUCTS.map(p => p.name + ' 分數'), '最高分類別', '最高分', '最高分類別主要訊號', '最高分類別下一步', '收藏', '業務狀態', '備註', '提醒日期'];
     const body = rows.map(({ fac, all }) => {
@@ -682,7 +776,7 @@
     return toCSV(header, body);
   }
   function leadMarkdown(fac, lead, ds, w, all) {
-    const mode = ds.kind === 'demo' ? '示範資料（虛構工廠，僅供展示）' : '使用者匯入資料（來源：' + (ds.sourceName || ds.fileName || '未填') + '）';
+    const mode = ds.kind === 'demo' ? '示範資料（虛構工廠，僅供展示）' : (ds.kind === 'official' ? '環境部公開資料（自動抓取' : '使用者匯入資料') + '（來源：' + (ds.sourceName || ds.fileName || '未填') + '）' + (ds.kind === 'official' ? '）' : '');
     const L = [];
     L.push('# 商機摘要：' + fac.name, '', '> 資料模式：' + mode + '｜資料日期：' + (fac.dataDate || '未知') + '｜產生日期：' + iso(todayLocal()), '> 本摘要為商業開發輔助，不是環保合規判定、工程設計或法律意見；分數代表開發優先順序，不是購買機率。', '');
     L.push('## 廠區概況', '- 地區：' + (fac.county || '位置未確認') + ' ' + (fac.district || ''), '- 產業：' + (fac.industry || '未提供'), '- 管制事業編號：' + (fac.emsNo || '無') + '｜統一編號：' + (fac.ban || '無'), '');
@@ -714,6 +808,7 @@
     decodeBuffer, parseCSV, parseTable, FIELDS, suggestMapping, validateMapping, buildImportDataset, safeUrl,
     PRODUCTS, PERMIT_DIRECT, defaultProfile, keywordsFor, permitStatus, trendAnalysis, checkExclusion, facilityScale, evaluate,
     evaluateAll, filterBundle, sortBundle, bundleCSV,
+    normalizeEia, normCompany, attachEia, eiaType, modeText,
     TIER_LABEL, SIGNAL_LABEL, DATE_STATUS_LABEL, dateStatus, filterRows, sortRows, countBy, csvCell, toCSV, leadsCSV, leadMarkdown
   };
 });

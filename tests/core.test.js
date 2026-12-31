@@ -239,3 +239,53 @@ test('一站式 CSV 與摘要：標示模式、各類別分數、防公式注入
   assert.ok(md.includes('不是成交數或預算'));
   C.PRODUCTS.forEach(pr => assert.ok(md.includes(pr.name)));
 });
+
+test('環評：分類、過濾非工業案、撤回案不計分、保守比對廠區', () => {
+  const emsRows = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/ems_s_03.json'), 'utf8')).records;
+  const eiaRows = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/eia_p_12.json'), 'utf8')).records;
+  const ds = C.buildImportDataset(emsRows, C.suggestMapping(Object.keys(emsRows[0])), { dataDate: '2026-12-03' }, 1);
+  const items = C.normalizeEia(eiaRows);
+  assert.equal(items.length, 5);
+  const byDoc = d => items.find(x => x.docno === d);
+  assert.equal(byDoc('TEST-1130001').type, 'expansion');
+  assert.equal(byDoc('TEST-1130003').type, 'new');
+  assert.equal(byDoc('TEST-1130004').industrial, false, '道路案不算工業相關');
+  assert.equal(byDoc('TEST-1130005').inactive, true, '撤回案');
+  assert.equal(byDoc('TEST-1130003').county, '臺中市');
+  C.attachEia(ds, items);
+  assert.equal(byDoc('TEST-1130001').matchState, 'matched');
+  assert.equal(byDoc('TEST-1130002').matchState, 'ambiguous', '同公司兩個廠區時不掛事件');
+  assert.equal(byDoc('TEST-1130003').matchState, 'none');
+  const a = ds.facilities.find(f => f.emsNo === 'TEST-A0001');
+  const b1 = ds.facilities.find(f => f.emsNo === 'TEST-B0001');
+  assert.equal(a.events.length, 1);
+  assert.equal(b1.events.length, 0);
+  const lead = C.evaluate(a, prof({ productId: 'engineering' }), { base: BASE });
+  assert.equal(lead.matchLevel, 'explicit', '擴建環評案命中工程關鍵字');
+  assert.ok(lead.confidenceReasons.some(r => r.includes('開發單位名稱比對')), '名稱比對需標示並降低信心');
+  assert.notEqual(lead.confidence, '高');
+  assert.equal(C.normCompany('測試虛構甲化工股份有限公司'), C.normCompany('測試虛構甲化工'));
+});
+
+test('自動抓取腳本：離線測試檔可產生資料，第二次無變更不重寫，缺金鑰時停止', () => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'wr-'));
+  const env = Object.assign({}, process.env, { OFFLINE_FIXTURES: path.join(__dirname, 'fixtures'), OUT_DIR: out, FAKE_NOW: '2026-12-31T00:00:00Z', MOENV_API_KEY: '' });
+  const script = path.join(__dirname, '..', 'scripts', 'fetch-official.mjs');
+  execFileSync(process.execPath, [script], { env, stdio: 'pipe' });
+  const js = fs.readFileSync(path.join(out, 'official.js'), 'utf8');
+  const sandbox = {}; new Function('window', js)(sandbox);
+  const d = sandbox.WROfficial;
+  assert.equal(d.kind, 'official');
+  assert.equal(d.facilities.length, 3);
+  assert.equal(d.dataDate, '2026-12-03', '資料日期取自官方 importdate');
+  assert.equal(d.eia.items.length, 4, '非工業且未對應的道路案被濾掉');
+  const mtime = fs.statSync(path.join(out, 'official.js')).mtimeMs;
+  const second = execFileSync(process.execPath, [script], { env, encoding: 'utf8' });
+  assert.ok(second.includes('沒有變更'));
+  assert.equal(fs.statSync(path.join(out, 'official.js')).mtimeMs, mtime);
+  const noKey = spawnSync(process.execPath, [script], { env: Object.assign({}, env, { OFFLINE_FIXTURES: '' }), encoding: 'utf8' });
+  assert.equal(noKey.status, 2);
+  assert.ok(noKey.stderr.includes('MOENV_API_KEY'));
+});

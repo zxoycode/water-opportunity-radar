@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+/* 抓取環境部公開資料 → 產生 data/official.js（網頁直接載入）與 data/official-meta.json。
+ *
+ * 資料集：
+ *   EMS_S_03 水污染源許可及申報資料（官方標示約每 3 個月更新）
+ *   EIA_P_12 環評主管機關受理審查之環境影響評估報告書（不定期更新）
+ *
+ * 用法：
+ *   MOENV_API_KEY=你的金鑰 node scripts/fetch-official.mjs
+ *   OFFLINE_FIXTURES=tests/fixtures node scripts/fetch-official.mjs   # 不連網，用測試檔驗證流程
+ *
+ * 只有資料內容變了才重寫檔案；超過 30 天沒變時只更新「上次檢查時間」，讓排程保持活躍。
+ * 金鑰只從環境變數讀取，不寫進任何檔案或紀錄。
+ */
+import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const C = require(path.join(ROOT, 'core.js'));
+
+const API = 'https://data.moenv.gov.tw/api/v2/';
+const PAGE = 1000;
+const MAX_ROWS = 1500000;
+const OUT_DIR = path.join(process.env.OUT_DIR || path.join(ROOT, 'data'));
+const KEY = (process.env.MOENV_API_KEY || '').trim();
+const FIX = process.env.OFFLINE_FIXTURES ? path.resolve(process.env.OFFLINE_FIXTURES) : '';
+const NOW = process.env.FAKE_NOW ? new Date(process.env.FAKE_NOW) : new Date();
+const log = (...a) => console.log('[fetch-official]', ...a);
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function getPage(dataset, offset) {
+  const u = new URL(API + dataset);
+  u.searchParams.set('format', 'json');
+  u.searchParams.set('offset', String(offset));
+  u.searchParams.set('limit', String(PAGE));
+  u.searchParams.set('api_key', KEY);
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const res = await fetch(u, { signal: AbortSignal.timeout(60000), headers: { accept: 'application/json' } });
+      const text = await res.text();
+      if (/api_key\s*不存在|api_key.*(錯誤|無效)/.test(text)) throw Object.assign(new Error('API 金鑰無效或不存在，請確認 MOENV_API_KEY'), { fatal: true });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const j = JSON.parse(text);
+      const recs = Array.isArray(j) ? j : (j.records || (j.result && j.result.records) || []);
+      return { records: recs, total: Number(j.total) || null };
+    } catch (e) {
+      if (e.fatal || attempt === 4) throw e;
+      log(dataset, 'offset', offset, '失敗（' + e.message + '），' + attempt * 5 + ' 秒後重試');
+      await sleep(attempt * 5000);
+    }
+  }
+}
+async function fetchAll(dataset) {
+  if (FIX) {
+    const j = JSON.parse(await readFile(path.join(FIX, dataset + '.json'), 'utf8'));
+    return Array.isArray(j) ? j : j.records;
+  }
+  const all = [];
+  for (let offset = 0; offset < MAX_ROWS; offset += PAGE) {
+    const { records, total } = await getPage(dataset, offset);
+    all.push(...records);
+    if (offset === 0) log(dataset, '總筆數', total == null ? '（未提供）' : total);
+    if (records.length < PAGE || (total && all.length >= total)) break;
+    await sleep(300);
+  }
+  return all;
+}
+
+/** 讓檔案小一點：每條申報序列只留最近 8 期、原始列只留 3 列。 */
+function trimDataset(ds) {
+  ds.facilities.forEach(f => {
+    const groups = {};
+    f.discharges.forEach(d => { (groups[d.kind + '|' + d.outlet + '|' + d.item] = groups[d.kind + '|' + d.outlet + '|' + d.item] || []).push(d); });
+    f.discharges = Object.values(groups).flatMap(list => list.sort((a, b) => String(a.start || a.startRaw).localeCompare(String(b.start || b.startRaw))).slice(-8));
+    f.rawRows = f.rawRows.slice(0, 3);
+  });
+  return ds;
+}
+function latestImportDate(records) {
+  let best = null;
+  for (const r of records.slice(0, 200000)) {
+    const k = Object.keys(r).find(x => /import_?date|update_?date|updatetime/i.test(x));
+    if (!k) return null;
+    const d = C.parseDate(String(r[k]).slice(0, 10)).iso;
+    if (d && (!best || d > best)) best = d;
+  }
+  return best;
+}
+const hashOf = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+async function main() {
+  if (!KEY && !FIX) {
+    console.error('缺少 MOENV_API_KEY。請到 https://data.moenv.gov.tw 註冊會員取得 API 金鑰，並設定為環境變數（GitHub 上設定為 Actions secret）。');
+    process.exit(2);
+  }
+  await mkdir(OUT_DIR, { recursive: true });
+  const metaPath = path.join(OUT_DIR, 'official-meta.json');
+  let prev = null;
+  try { prev = JSON.parse(await readFile(metaPath, 'utf8')); } catch { /* 第一次執行 */ }
+
+  log('抓取 EMS_S_03 …');
+  const ems = await fetchAll('ems_s_03');
+  log('EMS_S_03', ems.length, '列');
+  let eiaRaw = [];
+  try { log('抓取 EIA_P_12 …'); eiaRaw = await fetchAll('eia_p_12'); log('EIA_P_12', eiaRaw.length, '列'); }
+  catch (e) { if (e.fatal) throw e; log('環評資料抓取失敗，這次只更新許可資料：', e.message); }
+  if (!ems.length) throw new Error('EMS_S_03 沒有任何資料，停止（不覆蓋既有檔案）');
+
+  const hash = hashOf([ems, eiaRaw]);
+  const today = C.iso(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate()));
+  if (prev && prev.hash === hash) {
+    const last = prev.lastCheckedAt ? new Date(prev.lastCheckedAt) : new Date(0);
+    if (NOW - last > 30 * 864e5) {
+      prev.lastCheckedAt = NOW.toISOString();
+      await writeFile(metaPath, JSON.stringify(prev, null, 2) + '\n');
+      log('資料沒有變更；已更新上次檢查時間（每 30 天一次）');
+    } else log('資料沒有變更，不寫入檔案');
+    return;
+  }
+
+  const headers = Object.keys(ems[0]);
+  const map = C.suggestMapping(headers);
+  const v = C.validateMapping(map);
+  if (!v.ok) throw new Error('官方欄位與預期不符：' + v.errors.join(' ') + '｜實際欄位：' + headers.join(', '));
+  const dataDate = latestImportDate(ems) || today;
+  const ds = C.buildImportDataset(ems, map, {
+    sourceName: '環境部 水污染源許可及申報資料（EMS_S_03）',
+    sourceUrl: 'https://data.moenv.gov.tw/dataset/detail/EMS_S_03',
+    dataDate, fileName: 'API ems_s_03', waterUnit: ''
+  }, NOW.getTime());
+  ds.id = 'official-' + hash.slice(0, 12);
+  ds.facilities.forEach((f, i) => { f.id = ds.id + ':' + i; f.sources[0].dataDate = dataDate; });
+  ds.kind = 'official';
+  ds.label = '環境部公開資料';
+  ds.fetchedAt = NOW.toISOString();
+  ds.importedAt = NOW.toISOString();
+
+  const items = C.normalizeEia(eiaRaw);
+  C.attachEia(ds, items);
+  const cutoff = C.iso(new Date(NOW.getFullYear() - 6, NOW.getMonth(), NOW.getDate()));
+  ds.eia.items = items.filter(it => it.matchState !== 'none' || (it.industrial && (!it.date || it.date >= cutoff)))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 4000);
+  ds.eia.totalRaw = eiaRaw.length;
+  ds.eia.source = { label: '環境部 環評主管機關受理審查之環境影響評估報告書（EIA_P_12）', url: 'https://data.moenv.gov.tw/dataset/detail/eia_p_12' };
+  trimDataset(ds);
+
+  const meta = {
+    fetchedAt: NOW.toISOString(), lastCheckedAt: NOW.toISOString(), hash, dataDate,
+    emsRows: ems.length, facilities: ds.facilities.length, eiaRows: eiaRaw.length, eiaKept: ds.eia.items.length,
+    eiaMatched: ds.eia.matched, fields: headers
+  };
+  const js = '/* 自動產生，請勿手動編輯。來源：環境部公開資料（政府資料開放授權條款第 1 版）。抓取時間 ' + meta.fetchedAt + ' */\nwindow.WROfficial = ' + JSON.stringify(ds) + ';\n';
+  await writeFile(path.join(OUT_DIR, 'official.js'), js);
+  await writeFile(metaPath, JSON.stringify(meta, null, 2) + '\n');
+  log('完成：', ds.facilities.length, '個廠區，環評', ds.eia.items.length, '件（對應到廠區', ds.eia.matched, '件），檔案', Math.round(js.length / 1024), 'KB');
+}
+main().catch(e => { console.error('[fetch-official] 失敗：', e.message); process.exit(1); });

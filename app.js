@@ -2,12 +2,14 @@
 {
   'use strict';
   const C = window.WRCore, D = window.WRDemo, SAMPLE = window.WRSample && window.WRSample.SAMPLE_CSV;
+  // 由 GitHub 排程自動產生的環境部公開資料（data/official.js）；沒有這個檔案時為 null
+  const OFFICIAL_DS = (() => { const o = window.WROfficial; return o && o.kind === 'official' && Array.isArray(o.facilities) && o.facilities.length ? o : null; })();
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
   const h = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const BASE = C.todayLocal();
   const TODAY = C.iso(BASE);
-  const VIEWS = { overview: '商機總覽', onestop: '一站式總覽', radar: '商機雷達', watchlist: '追蹤清單', profile: '產品設定', sources: '資料來源' };
+  const VIEWS = { overview: '商機總覽', onestop: '一站式總覽', radar: '商機雷達', eia: '環評追蹤', watchlist: '追蹤清單', profile: '產品設定', sources: '資料來源' };
   const STATUSES = ['待研究', '已聯繫', '有興趣', '不適合', '已封存'];
   const KEY = { mode: 'wr.v1.mode', profile: 'wr.v1.profile', watch: 'wr.v1.watch' };
   const SIG_ORDER = ['project', 'permit', 'trend', 'unit', 'permit_unknown'];
@@ -49,14 +51,15 @@
   }
   const state = {
     view: 'overview',
-    mode: store.get(KEY.mode, 'demo') === 'import' ? 'import' : 'demo',
+    mode: (m => m === 'import' ? 'import' : m === 'official' && OFFICIAL_DS ? 'official' : m === 'demo' ? 'demo' : (OFFICIAL_DS ? 'official' : 'demo'))(store.get(KEY.mode, '')),
+    ef: { q: '', county: '', type: '', match: '', active: 'active' }, epage: 1,
     demo: D.build(BASE), imported: null, importLoading: true,
     profile: loadProfile(), watch: store.get(KEY.watch, {}) || {},
     f: defaultFilters(), sort: { key: 'score', dir: 'desc' }, page: 1, per: 12,
     bf: defaultBFilters(), bsort: 'stack', bpage: 1, detailProd: null,
     detail: null, draft: null, wtab: '全部', pdraft: null, lastFocus: null
   };
-  const ds = () => state.mode === 'import' ? state.imported : state.demo;
+  const ds = () => state.mode === 'import' ? state.imported : state.mode === 'official' ? OFFICIAL_DS : state.demo;
   let memo = { key: '', rows: [] };
   function allRows() {
     const d = ds(); if (!d) return [];
@@ -107,7 +110,9 @@
   const link = (url, text) => url && /^https:\/\//i.test(url) ? '<a href="' + h(url) + '" target="_blank" rel="noopener noreferrer">' + h(text || url) + '</a>' : h(text || '');
   const fmtDate = s => s ? h(s) : '<span class="muted">未知</span>';
   const opt = (v, label, cur) => '<option value="' + h(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + h(label) + '</option>';
-  const modeLabel = d => d.kind === 'demo' ? '示範資料' : '使用者匯入';
+  const modeLabel = d => d.kind === 'demo' ? '示範資料' : d.kind === 'official' ? '環境部公開資料' : '使用者匯入';
+  const modeBadge = d => d.kind === 'demo' ? 'b-demo' : d.kind === 'official' ? 'b-official' : 'b-import';
+  const fileTag = d => d.kind === 'demo' ? '示範資料' : d.kind === 'official' ? '官方資料' : '匯入資料';
 
   let modalResolve = null;
   function modal(title, html, actions) {
@@ -152,9 +157,10 @@
     const n = watchEntries().length; $('#navWatch').textContent = n ? n : '';
     const meta = [];
     if (d) {
-      meta.push('<span class="badge ' + (d.kind === 'demo' ? 'b-demo' : 'b-import') + '">' + modeLabel(d) + '</span>');
+      meta.push('<span class="badge ' + modeBadge(d) + '">' + modeLabel(d) + '</span>');
       meta.push('<span>資料日期 <b class="num">' + h(d.dataDate || '未填') + '</b></span>');
-      if (d.importedAt) meta.push('<span>匯入 <b class="num">' + h(d.importedAt.slice(0, 10)) + '</b></span>');
+      if (d.fetchedAt) meta.push('<span>抓取 <b class="num">' + h(d.fetchedAt.slice(0, 10)) + '</b></span>');
+      else if (d.importedAt) meta.push('<span>匯入 <b class="num">' + h(d.importedAt.slice(0, 10)) + '</b></span>');
       meta.push('<span>非即時資料</span>');
     } else meta.push('<span class="badge b-import">匯入模式</span><span>' + (state.importLoading ? '讀取中…' : '尚未匯入資料') + '</span>');
     $('#topMeta').innerHTML = meta.join('');
@@ -164,6 +170,9 @@
     if (d && d.kind === 'demo') {
       strip.className = 'mode-strip demo';
       strip.innerHTML = '<b>示範資料</b><span>畫面中 ' + d.facilities.length + ' 個廠區皆為虛構的「示範工廠」，日期依今天相對產生，不代表任何真實企業、許可或採購。要使用官方資料，請到「資料來源」匯入。</span>';
+    } else if (d && d.kind === 'official') {
+      strip.className = 'mode-strip official';
+      strip.innerHTML = '<b>環境部公開資料</b><span>水污染源許可及申報資料（EMS_S_03）＋環評書件（EIA_P_12）｜資料日期 ' + h(d.dataDate || '未知') + '｜抓取 ' + h((d.fetchedAt || '').slice(0, 10)) + '｜每天早上自動檢查，官方約每 3 個月更新。公開資料不代表違規或採購需求；環評案以開發單位名稱比對，需人工確認。</span>';
     } else if (d) {
       strip.className = 'mode-strip import';
       strip.innerHTML = '<b>使用者匯入資料</b><span>來源：' + h(d.sourceName || d.fileName || '未填') + '｜資料日期 ' + h(d.dataDate || '未填') + '｜匯入內容未經本工具驗證為官方資料，請自行核對授權與更新日期。</span>';
@@ -366,6 +375,95 @@
     box.innerHTML = html;
   }
 
+  /* ---------- 環評追蹤 ---------- */
+  const EIA_TYPE = { expansion: '擴建／增設', new: '新設', improvement: '改善／變更', other: '其他' };
+  const EIA_STOP = ['已完成', '已完工', '已停止', '已撤回', '已駁回', '不予開發', '已結案'];
+  // 官方資料用 ds.eia；示範與手動匯入沒有環評清單時，改用各廠區已知的計畫事件，介面一致
+  function eiaItems() {
+    const d = ds(); if (!d) return [];
+    if (d.eia && Array.isArray(d.eia.items)) return d.eia.items;
+    const out = [];
+    d.facilities.forEach(f => (f.events || []).forEach(e => out.push({
+      docno: '', title: e.title, developer: f.company || f.name, baseloc: f.address || '', county: f.county, doctype: d.kind === 'demo' ? '示範計畫事件（虛構）' : '計畫事件',
+      developtype: '', progress: e.status || '', date: e.date, type: e.type in EIA_TYPE ? e.type : 'other', industrial: true,
+      inactive: EIA_STOP.includes(e.status), matchState: 'matched', matchFacIds: [f.id], candidateFacIds: []
+    })));
+    return out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }
+  function filteredEia() {
+    const f = state.ef, s = String(f.q || '').trim().toUpperCase();
+    return eiaItems().filter(it => {
+      if (f.active === 'active' && it.inactive) return false;
+      if (f.active === 'inactive' && !it.inactive) return false;
+      if (f.county && it.county !== f.county && !(f.county === '__none' && !it.county)) return false;
+      if (f.type && it.type !== f.type) return false;
+      if (f.match && it.matchState !== f.match) return false;
+      if (s && !s.split(/\s+/).every(t => [it.title, it.developer, it.baseloc, it.docno, it.developtype, it.doctype].join(' ').toUpperCase().includes(t))) return false;
+      return true;
+    });
+  }
+  const facName = id => { const r = rowById(id); return r ? r.fac.name : ''; };
+  function vEia() {
+    const d = ds(); if (!d) return noData();
+    const items = eiaItems(), f = state.ef;
+    const live = items.filter(x => !x.inactive);
+    const cnt = st => live.filter(x => x.matchState === st).length;
+    const counties = [...new Set(items.map(x => x.county || ''))].sort((a, b) => C.COUNTIES.indexOf(a) - C.COUNTIES.indexOf(b));
+    const sel = (k, label, opts, allLabel) => '<label class="f"><span>' + label + '</span><select id="ef-' + k + '" data-ef="' + k + '">' + (allLabel === false ? '' : opt('', allLabel || '全部', f[k])) + opts.map(o => opt(o[0], o[1], f[k])).join('') + '</select></label>';
+    const stats = [
+      ['matched', cnt('matched'), '已對應到廠區', '已列入該廠商機分數'],
+      ['none', cnt('none'), '尚無排放許可資料', '可能是新設廠，值得先研究'],
+      ['ambiguous', cnt('ambiguous'), '同公司多個廠區', '需人工確認是哪一廠'],
+      ['__inactive', items.length - live.length, '已撤回／結案', '不列入計分']
+    ];
+    let html = '<section class="card intro"><h2>擴建、新設、改善計畫，一送環評就看得到</h2><p class="note">' +
+      (d.kind === 'official' ? '資料來自環境部「環評主管機關受理審查之環境影響評估報告書」（EIA_P_12，不定期更新），只保留像工廠、園區、廢水相關的案件。' : d.kind === 'demo' ? '示範模式顯示的是虛構的計畫事件，用來展示這一頁怎麼用；切換到環境部公開資料後會換成真實環評案。' : '手動匯入的資料不含環評清單，這裡只列出已知的計畫事件。') +
+      '環評資料沒有統一編號，對應廠區是用「開發單位名稱＋縣市」比對，只有剛好對到一個廠區時才算進商機分數。審查中不代表已核准、已編預算或已發包。</p></section>';
+    html += '<section class="stats mt">' + stats.map((x, i) => '<button class="stat' + (i === 1 ? ' accent' : '') + '" data-act="estat" data-k="' + x[0] + '" aria-pressed="' + (x[0] === '__inactive' ? f.active === 'inactive' : f.match === x[0] && f.active !== 'inactive') + '"><span class="v">' + x[1] + '</span><span class="l">' + h(x[2]) + '</span><small>' + h(x[3]) + '</small></button>').join('') + '</section>';
+    html += '<section class="card mt"><div class="filters">' +
+      '<label class="f fq"><span>搜尋書件名稱、開發單位、地點或案號</span><input type="search" id="ef-q" data-ef="q" value="' + h(f.q) + '" placeholder="例如：擴建、半導體、觀音區" autocomplete="off"></label>' +
+      sel('type', '計畫類型', Object.entries(EIA_TYPE)) +
+      sel('match', '對應狀態', [['matched', '已對應到廠區'], ['none', '尚無排放許可資料'], ['ambiguous', '同公司多個廠區']]) +
+      sel('active', '審查狀態', [['active', '進行中／已通過'], ['inactive', '已撤回／結案'], ['', '全部']], false) +
+      sel('county', '縣市', counties.map(c => c ? [c, c] : ['__none', '位置未確認'])) +
+      '</div></section><div id="eiaResults"></div>';
+    return html;
+  }
+  function renderEiaResults() {
+    const box = $('#eiaResults'); if (!box) return;
+    const rows = filteredEia(), per = 15;
+    const pages = Math.max(1, Math.ceil(rows.length / per));
+    if (state.epage > pages) state.epage = pages;
+    const slice = rows.slice((state.epage - 1) * per, state.epage * per);
+    let html = '<div class="res-bar"><div><b class="num">' + rows.length + '</b> 件計畫｜依日期新→舊</div><div class="row"><button class="btn" data-act="e-export"' + (rows.length ? '' : ' disabled') + '>匯出目前結果 CSV</button></div></div>';
+    if (!rows.length) { box.innerHTML = html + '<div class="card empty"><b>沒有符合條件的計畫</b>試著放寬篩選條件。<div class="row mt" style="justify-content:center"><button class="btn" data-act="e-clear">清空篩選</button></div></div>'; return; }
+    const head = ['日期', '計畫名稱', '開發單位', '地點', '類型', '審查進度', '對應廠區'];
+    html += '<div class="tbl scroll"><table class="stack eia"><thead><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr></thead><tbody>' + slice.map(it => {
+      let m;
+      if (it.matchState === 'matched') m = '<button class="btn sm" data-act="open" data-id="' + h(it.matchFacIds[0]) + '">' + h(facName(it.matchFacIds[0]) || '查看廠區') + '</button>';
+      else if (it.matchState === 'ambiguous') m = '<div class="sub">同公司 ' + it.candidateFacIds.length + ' 個廠區，請確認：</div><div class="chips">' + it.candidateFacIds.slice(0, 3).map(id => '<button class="btn sm" data-act="open" data-id="' + h(id) + '">' + h(facName(id) || '廠區') + '</button>').join('') + '</div>';
+      else m = '<span class="badge sig">尚無排放許可資料</span><div class="sub">可能是新設廠，或登記名稱不同</div>';
+      return '<tr' + (it.inactive ? ' class="off"' : '') + '>' + [
+        '<span class="num">' + fmtDate(it.date) + '</span>' + (it.date && d0(it.date) ? '<div class="sub">' + d0(it.date) + '</div>' : ''),
+        '<div class="nm">' + h(it.title) + '</div><div class="sub">' + h([it.docno ? '案號 ' + it.docno : '', it.doctype, it.developtype].filter(Boolean).join('｜')) + '</div>',
+        h(it.developer || '未提供'),
+        h(it.county || '位置未確認') + (it.baseloc && it.baseloc !== it.county ? '<div class="sub">' + h(it.baseloc) + '</div>' : ''),
+        '<span class="badge ' + (it.type === 'other' ? 't-low' : 't-review') + '">' + EIA_TYPE[it.type] + '</span>',
+        (it.inactive ? '<span class="muted">' + h(it.progress || '已停止') + '</span>' : h(it.progress || '未提供')),
+        m
+      ].map((c, i) => '<td data-l="' + head[i] + '">' + c + '</td>').join('') + '</tr>';
+    }).join('') + '</tbody></table></div>';
+    html += '<div class="pager"><span class="note">第 ' + state.epage + ' / ' + pages + ' 頁｜日期為官方「繳費日期」，約等於送審時間</span><button class="btn sm" data-act="e-page" data-p="' + (state.epage - 1) + '"' + (state.epage <= 1 ? ' disabled' : '') + '>上一頁</button><button class="btn sm" data-act="e-page" data-p="' + (state.epage + 1) + '"' + (state.epage >= pages ? ' disabled' : '') + '>下一頁</button></div>';
+    box.innerHTML = html;
+  }
+  // 「N 天前」的白話標示
+  function d0(isoStr) { const n = C.daysFrom(BASE, isoStr); if (n == null) return ''; if (n > 0) return n + ' 天後'; if (n === 0) return '今天'; const a = -n; return a < 60 ? a + ' 天前' : a < 730 ? Math.round(a / 30) + ' 個月前' : Math.round(a / 365) + ' 年前'; }
+  function eiaCSV(rows, d) {
+    const st = { matched: '已對應', ambiguous: '同公司多個廠區', none: '尚無排放許可資料' };
+    return C.toCSV(['資料模式', '日期（繳費日期）', '案號', '計畫名稱', '書件類別', '計畫類別', '開發單位', '縣市', '基地位置', '類型', '審查進度', '對應狀態', '對應廠區'],
+      rows.map(it => [C.modeText(d), it.date || it.dateRaw || '', it.docno, it.title, it.doctype, it.developtype, it.developer, it.county || '', it.baseloc, EIA_TYPE[it.type], it.progress, st[it.matchState], (it.matchFacIds || []).concat(it.candidateFacIds || []).map(facName).join('、')]));
+  }
+
   /* ---------- 詳情 ---------- */
   function lineChart(series) {
     return '<svg class="chart" data-series="' + h(JSON.stringify(series.points.map(p => [p.start, p.value]))) + '" data-unit="' + h(series.unit) + '" height="170" width="100%" role="img" aria-label="' + h(series.label + ' 申報歷史') + '"></svg>';
@@ -409,7 +507,7 @@
     if (fac.dataDate) tl.push([fac.dataDate, '資料日期（本資料集版本）']);
     tl.sort((a, b) => (a[0] || '9999').localeCompare(b[0] || '9999'));
     const waterRows = fac.discharges;
-    let html = '<div class="dr-head"><div style="flex:1"><div class="chips" style="margin:0 0 6px">' + (fac.isDemo ? '<span class="badge b-demo">示範工廠（虛構）</span>' : '<span class="badge b-import">匯入資料</span>') + badgeTier(lead.tier) + badgeConf(lead.confidence) + '</div><h2>' + h(fac.name) + '</h2><div class="note">' + h((fac.county || '位置未確認') + ' ' + (fac.district || '')) + ' · ' + h(fac.industry || '產業未提供') + '</div></div>' +
+    let html = '<div class="dr-head"><div style="flex:1"><div class="chips" style="margin:0 0 6px">' + (fac.isDemo ? '<span class="badge b-demo">示範工廠（虛構）</span>' : '<span class="badge ' + modeBadge(d) + '">' + modeLabel(d) + '</span>') + badgeTier(lead.tier) + badgeConf(lead.confidence) + '</div><h2>' + h(fac.name) + '</h2><div class="note">' + h((fac.county || '位置未確認') + ' ' + (fac.district || '')) + ' · ' + h(fac.industry || '產業未提供') + '</div></div>' +
       '<button class="icon-btn star' + (w.starred ? ' on' : '') + '" data-act="star" data-id="' + h(fac.id) + '" aria-pressed="' + !!w.starred + '" aria-label="' + (w.starred ? '取消收藏' : '加入追蹤') + '">' + (w.starred ? '★' : '☆') + '</button><button class="icon-btn" data-act="close-detail" id="drawerClose" aria-label="關閉詳情">✕</button></div><div class="dr-body">';
     // 各服務類別（一站式）
     if (bun) {
@@ -576,13 +674,14 @@
   function vSources() {
     const d = ds(), imp = state.imported, dr = state.draft;
     let html = '<section class="card"><h2>資料模式</h2><div class="modes"><label class="mode"><input type="radio" name="mode" value="demo" data-mode' + (state.mode === 'demo' ? ' checked' : '') + '><span><b>示範資料</b><br><small>' + state.demo.facilities.length + ' 個完全虛構的示範工廠，用來展示產品流程。</small></span></label>' +
-      '<label class="mode"><input type="radio" name="mode" value="import" data-mode' + (state.mode === 'import' ? ' checked' : '') + '><span><b>匯入資料</b><br><small>' + (imp ? h(imp.sourceName || imp.fileName) + '｜' + imp.facilities.length + ' 個廠區' : '尚未匯入') + '。與示範資料使用不同資料集 ID，不會混算。</small></span></label></div></section>';
+      '' + (OFFICIAL_DS ? '<label class="mode"><input type="radio" name="mode" value="official" data-mode' + (state.mode === 'official' ? ' checked' : '') + '><span><b>環境部公開資料（自動更新）</b><br><small>' + OFFICIAL_DS.facilities.length + ' 個廠區、' + ((OFFICIAL_DS.eia && OFFICIAL_DS.eia.items.length) || 0) + ' 件環評案｜抓取 ' + h((OFFICIAL_DS.fetchedAt || '').slice(0, 10)) + '。由 GitHub 每天早上檢查，有更新才換新。</small></span></label>' : '') + '<label class="mode"><input type="radio" name="mode" value="import" data-mode' + (state.mode === 'import' ? ' checked' : '') + '><span><b>匯入資料</b><br><small>' + (imp ? h(imp.sourceName || imp.fileName) + '｜' + imp.facilities.length + ' 個廠區' : '尚未匯入') + '。與示範資料使用不同資料集 ID，不會混算。</small></span></label></div></section>';
     // 目前資料集
     if (d) {
-      html += '<section class="card mt"><div class="row sp"><h2>目前使用中的資料集</h2><span class="badge ' + (d.kind === 'demo' ? 'b-demo' : 'b-import') + '">' + modeLabel(d) + '</span></div>' +
-        kv({ '資料集 ID': d.id, '來源名稱': d.sourceName || '未填', '來源網址': d.sourceUrlRaw || (d.kind === 'demo' ? '無（示範資料不偽造官方網址）' : '未填'), '資料日期': d.dataDate || '未填（信心將降為低）', '匯入日期': d.importedAt ? d.importedAt.slice(0, 16).replace('T', ' ') : '內建', '檔案': d.fileName || '—', '處理水量單位': d.waterUnit || '未確認（不套用規模條件）' }) +
+      html += '<section class="card mt"><div class="row sp"><h2>目前使用中的資料集</h2><span class="badge ' + modeBadge(d) + '">' + modeLabel(d) + '</span></div>' +
+        kv({ '資料集 ID': d.id, '來源名稱': d.sourceName || '未填', '來源網址': d.sourceUrlRaw || (d.kind === 'demo' ? '無（示範資料不偽造官方網址）' : '未填'), '資料日期': d.dataDate || '未填（信心將降為低）', [d.fetchedAt ? '抓取時間' : '匯入日期']: (d.fetchedAt || d.importedAt) ? (d.fetchedAt || d.importedAt).slice(0, 16).replace('T', ' ') : '內建', '環評案': d.eia ? d.eia.items.length + ' 件（對應到廠區 ' + d.eia.matched + '、多個候選 ' + d.eia.ambiguous + '、未對應 ' + d.eia.none + '；來源原始 ' + (d.eia.totalRaw || '—') + ' 筆）' : '無', '檔案': d.fileName || '—', '處理水量單位': d.waterUnit || '未確認（不套用規模條件）' }) +
         (d.sourceUrl ? '<p class="note">開啟來源：' + link(d.sourceUrl, d.sourceUrl) + '</p>' : (d.sourceUrlRaw ? '<p class="warn">來源網址不是 https 開頭，不提供點擊連結。</p>' : '')) +
         '<h3 class="mt">資料品質</h3>' + qualityHtml(d.quality) +
+        (d.kind === 'official' ? '<p class="note mt">這份資料由 GitHub 排程自動抓取、用同一套匯入檢核與計分規則處理。若要立即更新，可到 GitHub 的 Actions 頁面手動執行「每日更新官方資料」。</p>' : '') +
         (d.kind === 'import' ? '<h3 class="mt">可生成的商機類型</h3><ul>' + C.validateMapping(d.mapping).warnings.map(w => '<li class="note">' + h(w) + '</li>').join('') + (d.quality.withPermitDate ? '' : '<li class="note">沒有任何廠區有可解析的許可截止日：不足以生成「許可即將到期」商機。</li>') + (d.quality.withUnits ? '' : '<li class="note">沒有處理單元資料：不足以生成設施匹配商機。</li>') + '</ul><div class="row mt"><button class="btn danger" data-act="imp-clear">清除匯入資料</button></div>' : '<p class="note mt">示範資料同樣經過匯入流程（含重複列去重、未解析日期、缺單位檢核），所以上方的品質指標是真實計算結果。</p>') + '</section>';
     }
     // 匯入
@@ -651,10 +750,11 @@
   function render() {
     renderChrome();
     const v = state.view;
-    const html = v === 'overview' ? vOverview() : v === 'onestop' ? vOnestop() : v === 'radar' ? vRadar() : v === 'watchlist' ? vWatchlist() : v === 'profile' ? vProfile() : vSources();
+    const html = v === 'overview' ? vOverview() : v === 'onestop' ? vOnestop() : v === 'eia' ? vEia() : v === 'radar' ? vRadar() : v === 'watchlist' ? vWatchlist() : v === 'profile' ? vProfile() : vSources();
     $('#view').innerHTML = html;
     if (v === 'radar') renderRadarResults();
     if (v === 'onestop') renderOnestopResults();
+    if (v === 'eia') renderEiaResults();
     if (state.detail) { if (rowById(state.detail)) renderDrawer(); else closeDetail(); }
   }
   function go(v) {
@@ -667,9 +767,9 @@
     render(); window.scrollTo(0, 0);
   }
   function setMode(m) {
-    state.mode = m; store.set(KEY.mode, m); state.f = defaultFilters(); state.page = 1; state.bf = defaultBFilters(); state.bpage = 1; bmemo.key = ''; state.pdraft = null; memo.key = '';
+    state.mode = m; store.set(KEY.mode, m); state.f = defaultFilters(); state.page = 1; state.bf = defaultBFilters(); state.bpage = 1; bmemo.key = ''; state.epage = 1; state.pdraft = null; memo.key = '';
     if (state.detail) closeDetail();
-    render(); toast(m === 'demo' ? '已切換到示範資料' : (state.imported ? '已切換到匯入資料' : '已切換到匯入模式（尚無資料）'));
+    render(); toast(m === 'demo' ? '已切換到示範資料' : m === 'official' ? '已切換到環境部公開資料' : (state.imported ? '已切換到匯入資料' : '已切換到匯入模式（尚無資料）'));
   }
 
   /* ---------- 事件 ---------- */
@@ -685,10 +785,14 @@
     switch (act) {
       case 'open': openDetail(id, t.dataset.prod); break;
       case 'd-prod': state.detailProd = t.dataset.prod; { const sc = $('#drawer').scrollTop; renderDrawer(); $('#drawer').scrollTop = sc; const b = $('#drawer [data-act="d-prod"][data-prod="' + t.dataset.prod + '"]'); if (b) b.focus(); } break;
+      case 'estat': { const k = t.dataset.k; if (k === '__inactive') { state.ef.active = 'inactive'; state.ef.match = ''; } else { state.ef.active = 'active'; state.ef.match = state.ef.match === k ? '' : k; } state.epage = 1; render(); break; }
+      case 'e-clear': state.ef = { q: '', county: '', type: '', match: '', active: '' }; state.epage = 1; render(); break;
+      case 'e-page': state.epage = Math.max(1, +t.dataset.p); renderEiaResults(); $('#eiaResults').scrollIntoView({ block: 'start' }); break;
+      case 'e-export': { const d = ds(); saveFile('環評追蹤_' + fileTag(d) + '_' + TODAY + '.csv', eiaCSV(filteredEia(), d), 'text/csv;charset=utf-8'); break; }
       case 'bstat': state.bf.min = t.dataset.k; state.bpage = 1; render(); break;
       case 'b-clear': state.bf = defaultBFilters(); state.bf.min = ''; state.bpage = 1; render(); break;
       case 'b-page': state.bpage = Math.max(1, +t.dataset.p); renderOnestopResults(); $('#onestopResults').scrollIntoView({ block: 'start' }); break;
-      case 'b-export': { const d = ds(); saveFile('一站式商機_' + (d.kind === 'demo' ? '示範資料' : '匯入資料') + '_' + TODAY + '.csv', C.bundleCSV(filteredBundle(), d, watchOf), 'text/csv;charset=utf-8'); break; }
+      case 'b-export': { const d = ds(); saveFile('一站式商機_' + fileTag(d) + '_' + TODAY + '.csv', C.bundleCSV(filteredBundle(), d, watchOf), 'text/csv;charset=utf-8'); break; }
       case 'close-detail': closeDetail(); break;
       case 'star': { const r = rowById(id); if (!r) break; const w = watchOf(r.fac) || {}; setWatch(r.fac, { starred: !w.starred }); toast(w.starred ? '已移出追蹤清單' : '已加入追蹤清單（狀態：待研究）'); render(); break; }
       case 'unstar': { const w = state.watch[t.dataset.k]; if (w) { w.starred = false; store.set(KEY.watch, state.watch); } render(); break; }
@@ -699,7 +803,7 @@
       case 'rm-f': state.f[t.dataset.k] = ''; state.page = 1; render(); break;
       case 'sort': { const k = t.dataset.k; state.sort = state.sort.key === k ? { key: k, dir: state.sort.dir === 'asc' ? 'desc' : 'asc' } : { key: k, dir: k === 'name' || k === 'permit' ? 'asc' : 'desc' }; renderRadarResults(); break; }
       case 'page': state.page = Math.max(1, +t.dataset.p); renderRadarResults(); $('#radarResults').scrollIntoView({ block: 'start' }); break;
-      case 'export-csv': { const d = ds(); const csv = C.leadsCSV(filtered(), d, watchOf); saveFile('水處理商機_' + (d.kind === 'demo' ? '示範資料' : '匯入資料') + '_' + TODAY + '.csv', csv, 'text/csv;charset=utf-8'); break; }
+      case 'export-csv': { const d = ds(); const csv = C.leadsCSV(filtered(), d, watchOf); saveFile('水處理商機_' + fileTag(d) + '_' + TODAY + '.csv', csv, 'text/csv;charset=utf-8'); break; }
       case 'md-copy': case 'md-dl': case 'html-dl': {
         const r = rowById(state.detail); if (!r) break; const d = ds();
         const bun = bundleById(r.fac.id);
@@ -747,6 +851,7 @@
   let qTimer;
   document.addEventListener('input', e => {
     const el = e.target;
+    if (el.dataset.ef === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.ef.q = el.value; state.epage = 1; renderEiaResults(); }, 180); return; }
     if (el.dataset.bf === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.bf.q = el.value; state.bpage = 1; renderOnestopResults(); }, 180); return; }
     if (el.dataset.f === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.f.q = el.value; state.page = 1; renderRadarResults(); }, 180); return; }
     if (el.dataset.w === 'note') { clearTimeout(qTimer); qTimer = setTimeout(() => { const r = rowById(el.dataset.id); if (r) { setWatch(r.fac, { note: el.value, starred: true }); renderChrome(); } }, 400); return; }
@@ -760,6 +865,7 @@
       if (state.pdraft) state.pdraft.productId = el.value;
       state.page = 1; render(); toast('已切換產品類別並重新計算'); return;
     }
+    if (el.dataset.ef && el.dataset.ef !== 'q') { state.ef[el.dataset.ef] = el.value; state.epage = 1; if (el.dataset.ef === 'match' || el.dataset.ef === 'active') render(); else renderEiaResults(); return; }
     if (el.dataset.bf && el.dataset.bf !== 'q') { state.bf[el.dataset.bf] = el.type === 'checkbox' ? el.checked : el.value; state.bpage = 1; if (el.dataset.bf === 'min') render(); else renderOnestopResults(); return; }
     if (el.id === 'bsortSel') { state.bsort = el.value; state.bpage = 1; renderOnestopResults(); return; }
     if (el.dataset.f) { state.f[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; state.page = 1; renderRadarResults(); return; }
@@ -793,11 +899,13 @@
     if (saved.bf) state.bf = Object.assign(defaultBFilters(), saved.bf);
     if (saved.bsort) state.bsort = saved.bsort;
     if (saved.bpage) state.bpage = saved.bpage;
+    if (saved.ef) state.ef = Object.assign(state.ef, saved.ef);
+    if (saved.epage) state.epage = saved.epage;
     route();
     if (saved.detail && rowById(saved.detail)) openDetail(saved.detail, saved.detailProd);
     idb.get('import').then(d => { state.importLoading = false; if (d && d.facilities) { state.imported = d; memo.key = ''; bmemo.key = ''; } render(); }, () => { state.importLoading = false; idbOk = false; render(); });
   }
   const hot = window.claude && window.claude.hot;
-  if (hot && hot.snapshot) hot.snapshot(() => ({ f: state.f, sort: state.sort, page: state.page, bf: state.bf, bsort: state.bsort, bpage: state.bpage, detail: state.detail, detailProd: state.detailProd }));
+  if (hot && hot.snapshot) hot.snapshot(() => ({ f: state.f, sort: state.sort, page: state.page, bf: state.bf, bsort: state.bsort, bpage: state.bpage, ef: state.ef, epage: state.epage, detail: state.detail, detailProd: state.detailProd }));
   if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
 }

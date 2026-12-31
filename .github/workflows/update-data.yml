@@ -34,6 +34,15 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
         run: node scripts/fetch-official.mjs
 
+      - name: 保留這次產出的檔案 3 天（除錯用）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: official-data
+          path: data/
+          retention-days: 3
+          if-no-files-found: ignore
+
       - name: 有變更才提交
         run: |
           if [ -n "$(git status --porcelain data/)" ]; then

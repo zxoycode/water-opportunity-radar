@@ -299,12 +299,12 @@
 
   /* ---------------- 產品與設定 ---------------- */
   const PRODUCTS = [
-    { id: 'sludge', name: '污泥脫水及壓濾', keywords: ['污泥', '脫水', '壓濾', '濃縮', '帶濾', '離心'] },
-    { id: 'monitor', name: '水質監測及流量儀器', keywords: ['放流', '流量', '水質', '監測', '自動監測'] },
-    { id: 'media', name: '水處理耗材／濾材／膜', keywords: ['過濾', '砂濾', '吸附', '活性碳', '膜', 'MBR', 'RO', 'UF', '離子交換'] },
-    { id: 'engineering', name: '廢水處理工程', keywords: ['均化', '調勻', '沉澱', '曝氣', '生物處理', '處理設施', '擴建', '新設', '增設'] },
-    { id: 'consulting', name: '環保顧問／檢測', keywords: ['許可', '檢測', '申報', '展延'] },
-    { id: 'om', name: '維護及代操作', keywords: ['運轉', '操作', '維護', '代操作', '保養', '處理'] }
+    { id: 'sludge', short: '污泥', name: '污泥脫水及壓濾', keywords: ['污泥', '脫水', '壓濾', '濃縮', '帶濾', '離心'] },
+    { id: 'monitor', short: '監測', name: '水質監測及流量儀器', keywords: ['放流', '流量', '水質', '監測', '自動監測'] },
+    { id: 'media', short: '耗材', name: '水處理耗材／濾材／膜', keywords: ['過濾', '砂濾', '吸附', '活性碳', '膜', 'MBR', 'RO', 'UF', '離子交換'] },
+    { id: 'engineering', short: '工程', name: '廢水處理工程', keywords: ['均化', '調勻', '沉澱', '曝氣', '生物處理', '處理設施', '擴建', '新設', '增設'] },
+    { id: 'consulting', short: '顧問', name: '環保顧問／檢測', keywords: ['許可', '檢測', '申報', '展延'] },
+    { id: 'om', short: '代操', name: '維護及代操作', keywords: ['運轉', '操作', '維護', '代操作', '保養', '處理'] }
   ];
   // 許可期限對哪些產品類別屬於直接時機（其他類別只算間接，避免把同一訊號套到所有設備）
   const PERMIT_DIRECT = ['consulting', 'monitor'];
@@ -560,6 +560,49 @@
     };
   }
 
+  /* ---------------- 一站式總覽：同一廠區 × 全部產品類別 ---------------- */
+  /**
+   * 每個類別各自用 evaluate() 獨立計分（規則不變），再彙總。
+   * 「商機」＝該類別分數 ≥ 50（待確認以上）；排除條件與產品無關，所有類別一致。
+   * 同一個許可到期訊號在非直接類別只算間接時機，且無產品匹配證據時上限 49，不會被放大成 6 個商機。
+   */
+  function evaluateAll(fac, profile, ctx) {
+    const per = PRODUCTS.map(p => ({ productId: p.id, short: p.short, name: p.name, lead: evaluate(fac, Object.assign({}, profile, { productId: p.id }), ctx) }));
+    const opps = per.filter(x => x.lead.tier !== 'low').sort((a, b) => b.lead.score - a.lead.score);
+    const best = [...per].sort((a, b) => b.lead.score - a.lead.score)[0];
+    return {
+      facId: fac.id, per, opps, best,
+      count: opps.length,
+      priorityCount: opps.filter(x => x.lead.tier === 'priority').length,
+      sum: opps.reduce((s, x) => s + x.lead.score, 0),
+      excluded: best.lead.excluded
+    };
+  }
+  function filterBundle(rows, f, watchOf) {
+    const s = String(f.q || '').trim().toUpperCase();
+    return rows.filter(({ fac, all }) => {
+      if (!f.showExcluded && all.excluded.length) return false;
+      if (f.county && fac.county !== f.county && !(f.county === '__none' && !fac.county)) return false;
+      if (f.min && all.count < Number(f.min)) return false;
+      if (f.has && !all.opps.some(x => x.productId === f.has)) return false;
+      if (f.watch) { const w = watchOf(fac); const st = !!(w && w.starred); if (f.watch === 'starred' && !st) return false; if (f.watch === 'unstarred' && st) return false; }
+      if (s) {
+        const hay = [fac.name, fac.company, fac.ban, fac.emsNo, fac.industry, fac.county, fac.district, fac.products, ...(fac.units || []).map(u => u.name), ...(fac.events || []).map(e => e.title)].join(' ').toUpperCase();
+        if (!s.split(/\s+/).every(t => hay.includes(t))) return false;
+      }
+      return true;
+    });
+  }
+  /** 預設排序（stack）：商機數 → 優先研究類別數 → 最高分 → 商機分數加總 → 名稱。 */
+  function sortBundle(rows, key) {
+    const cmp = {
+      stack: (a, b) => (b.all.count - a.all.count) || (b.all.priorityCount - a.all.priorityCount) || (b.all.best.lead.score - a.all.best.lead.score) || (b.all.sum - a.all.sum),
+      best: (a, b) => (b.all.best.lead.score - a.all.best.lead.score) || (b.all.count - a.all.count),
+      name: () => 0
+    }[key] || (() => 0);
+    return [...rows].sort((a, b) => cmp(a, b) || a.fac.name.localeCompare(b.fac.name, 'zh-Hant'));
+  }
+
   /* ---------------- 篩選、排序、聚合 ---------------- */
   const TIER_LABEL = { priority: '優先研究', review: '待確認', low: '低優先' };
   const SIGNAL_LABEL = { project: '計畫事件', permit: '許可期限', trend: '水量趨勢', unit: '設施關聯', permit_unknown: '許可待確認' };
@@ -625,7 +668,20 @@
     });
     return toCSV(header, body);
   }
-  function leadMarkdown(fac, lead, ds, w) {
+  function bundleCSV(rows, ds, watchOf) {
+    const mode = ds.kind === 'demo' ? '示範資料（虛構，非真實工廠）' : '使用者匯入資料（未經本工具驗證）';
+    const header = ['資料模式', '資料日期', '工廠／廠區', '縣市', '行政區', '產業', '管制事業編號', '統一編號', '商機數（≥50 分）', '優先研究類別數',
+      ...PRODUCTS.map(p => p.name + ' 分數'), '最高分類別', '最高分', '最高分類別主要訊號', '最高分類別下一步', '收藏', '業務狀態', '備註', '提醒日期'];
+    const body = rows.map(({ fac, all }) => {
+      const w = watchOf(fac) || {};
+      const b = all.best;
+      return [mode, fac.dataDate || '未知', fac.name, fac.county || '未確認', fac.district, fac.industry || '未提供', fac.emsNo, fac.ban, all.count, all.priorityCount,
+        ...all.per.map(x => x.lead.score), b.name, b.lead.score, b.lead.activeSignals.map(s => s.label).join('；') || '無', b.lead.nextSteps[0] || '',
+        w.starred ? '是' : '', w.status || '', w.note || '', w.remind || ''];
+    });
+    return toCSV(header, body);
+  }
+  function leadMarkdown(fac, lead, ds, w, all) {
     const mode = ds.kind === 'demo' ? '示範資料（虛構工廠，僅供展示）' : '使用者匯入資料（來源：' + (ds.sourceName || ds.fileName || '未填') + '）';
     const L = [];
     L.push('# 商機摘要：' + fac.name, '', '> 資料模式：' + mode + '｜資料日期：' + (fac.dataDate || '未知') + '｜產生日期：' + iso(todayLocal()), '> 本摘要為商業開發輔助，不是環保合規判定、工程設計或法律意見；分數代表開發優先順序，不是購買機率。', '');
@@ -633,6 +689,11 @@
     L.push('## 優先級 ' + lead.score + ' 分（' + TIER_LABEL[lead.tier] + '）｜證據信心：' + lead.confidence, '- 產品方向：' + lead.product);
     lead.breakdown.forEach(b => L.push('- ' + b.label + '：' + b.got + ' / ' + b.max + '（' + b.reason + '）'));
     lead.caps.forEach(c => L.push('- 上限規則：' + c));
+    if (all) {
+      L.push('', '## 一站式總覽：各服務類別分數（各自獨立計分）');
+      all.per.forEach(x => L.push('- ' + x.name + '：' + x.lead.score + ' 分（' + TIER_LABEL[x.lead.tier] + '）' + (x.lead.tier !== 'low' ? '｜' + ((x.lead.activeSignals[0] && x.lead.activeSignals[0].label) || x.lead.breakdown[0].reason) : '')));
+      L.push('- 合計 ' + all.count + ' 個類別達 50 分以上；商機數代表可研究的方向，不是成交數或預算。');
+    }
     L.push('', '## 訊號與證據');
     if (!lead.signals.length) L.push('- 無');
     lead.signals.forEach(s => {
@@ -652,6 +713,7 @@
     parseDate, todayLocal, addDays, iso, fromIso, daysFrom, extractCounty, normAddr, normBan, num, COUNTIES,
     decodeBuffer, parseCSV, parseTable, FIELDS, suggestMapping, validateMapping, buildImportDataset, safeUrl,
     PRODUCTS, PERMIT_DIRECT, defaultProfile, keywordsFor, permitStatus, trendAnalysis, checkExclusion, facilityScale, evaluate,
+    evaluateAll, filterBundle, sortBundle, bundleCSV,
     TIER_LABEL, SIGNAL_LABEL, DATE_STATUS_LABEL, dateStatus, filterRows, sortRows, countBy, csvCell, toCSV, leadsCSV, leadMarkdown
   };
 });

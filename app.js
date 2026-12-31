@@ -7,7 +7,7 @@
   const h = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const BASE = C.todayLocal();
   const TODAY = C.iso(BASE);
-  const VIEWS = { overview: '商機總覽', radar: '商機雷達', watchlist: '追蹤清單', profile: '產品設定', sources: '資料來源' };
+  const VIEWS = { overview: '商機總覽', onestop: '一站式總覽', radar: '商機雷達', watchlist: '追蹤清單', profile: '產品設定', sources: '資料來源' };
   const STATUSES = ['待研究', '已聯繫', '有興趣', '不適合', '已封存'];
   const KEY = { mode: 'wr.v1.mode', profile: 'wr.v1.profile', watch: 'wr.v1.watch' };
   const SIG_ORDER = ['project', 'permit', 'trend', 'unit', 'permit_unknown'];
@@ -38,6 +38,7 @@
 
   /* ---------- 狀態 ---------- */
   const defaultFilters = () => ({ q: '', county: '', industry: '', signal: '', tier: '', confidence: '', dateStatus: '', watch: '', showExcluded: false });
+  const defaultBFilters = () => ({ q: '', county: '', min: '1', has: '', watch: '', showExcluded: false });
   function loadProfile() {
     const p = Object.assign(C.defaultProfile(), store.get(KEY.profile, {}) || {});
     if (!p.minScale || typeof p.minScale !== 'object') p.minScale = { value: null, unit: 'CMD' };
@@ -52,6 +53,7 @@
     demo: D.build(BASE), imported: null, importLoading: true,
     profile: loadProfile(), watch: store.get(KEY.watch, {}) || {},
     f: defaultFilters(), sort: { key: 'score', dir: 'desc' }, page: 1, per: 12,
+    bf: defaultBFilters(), bsort: 'stack', bpage: 1, detailProd: null,
     detail: null, draft: null, wtab: '全部', pdraft: null, lastFocus: null
   };
   const ds = () => state.mode === 'import' ? state.imported : state.demo;
@@ -63,6 +65,26 @@
     return memo.rows;
   }
   const rowById = id => allRows().find(r => r.fac.id === id);
+  // 一站式：同一廠區 × 全部產品類別（與目前選的產品無關，所以快取鍵不含 productId）
+  let bmemo = { key: '', rows: [], byId: new Map() };
+  function allBundle() {
+    const d = ds(); if (!d) return [];
+    const p = Object.assign({}, state.profile); delete p.productId;
+    const key = d.id + '|' + JSON.stringify(p);
+    if (bmemo.key !== key) {
+      const rows = d.facilities.map(fac => ({ fac, all: C.evaluateAll(fac, state.profile, { base: BASE }) }));
+      bmemo = { key, rows, byId: new Map(rows.map(r => [r.fac.id, r])) };
+    }
+    return bmemo.rows;
+  }
+  const bundleById = id => { allBundle(); return bmemo.byId.get(id); };
+  const filteredBundle = () => C.sortBundle(C.filterBundle(allBundle(), state.bf, watchOf), state.bsort);
+  // 詳情抽屜目前顯示的產品類別（從一站式點進來時可以和頂部選的不同）
+  function detailLead(id) {
+    const b = bundleById(id); if (!b) return null;
+    const pid = state.detailProd || state.profile.productId;
+    return (b.all.per.find(x => x.productId === pid) || b.all.per[0]).lead;
+  }
   // 追蹤清單鍵：資料模式 + 廠區識別鍵（示範與匯入分開；同來源重新匯入時保留）
   const wkey = fac => (ds() ? ds().kind : 'none') + '::' + fac.key;
   const watchOf = fac => state.watch[wkey(fac)];
@@ -137,6 +159,7 @@
     } else meta.push('<span class="badge b-import">匯入模式</span><span>' + (state.importLoading ? '讀取中…' : '尚未匯入資料') + '</span>');
     $('#topMeta').innerHTML = meta.join('');
     $('#prodSwitch').innerHTML = C.PRODUCTS.map(p => opt(p.id, p.name, state.profile.productId)).join('');
+    $('#prodWrap').hidden = state.view === 'onestop';
     const strip = $('#modeStrip');
     if (d && d.kind === 'demo') {
       strip.className = 'mode-strip demo';
@@ -279,6 +302,70 @@
     box.innerHTML = html;
   }
 
+  /* ---------- 一站式總覽 ---------- */
+  // 一個類別分數晶片：點擊直接開啟該類別的詳情
+  const pchip = (fac, x, cur) => '<button class="pc t-' + x.lead.tier + '" data-act="open" data-id="' + h(fac.id) + '" data-prod="' + x.productId + '"' + (cur != null ? ' aria-pressed="' + (cur === x.productId) + '"' : '') + ' title="' + h(x.name + '｜' + x.lead.score + ' 分｜' + C.TIER_LABEL[x.lead.tier]) + '" aria-label="' + h(fac.name + ' ' + x.name + ' ' + x.lead.score + ' 分 ' + C.TIER_LABEL[x.lead.tier]) + '"><span>' + h(x.short) + '</span><b>' + x.lead.score + '</b></button>';
+  function vOnestop() {
+    const d = ds(); if (!d) return noData();
+    const rows = allBundle(), bf = state.bf;
+    const live = rows.filter(r => !r.all.excluded.length);
+    const excl = rows.length - live.length;
+    const n = k => live.filter(r => r.all.count >= k).length;
+    const counties = [...new Set(rows.map(r => r.fac.county || ''))].sort((a, b) => C.COUNTIES.indexOf(a) - C.COUNTIES.indexOf(b));
+    const sel = (k, label, opts, all) => '<label class="f"><span>' + label + '</span><select id="bf-' + k + '" data-bf="' + k + '">' + (all === false ? '' : opt('', all || '全部', bf[k])) + opts.map(o => opt(o[0], o[1], bf[k])).join('') + '</select></label>';
+    const stats = [
+      ['3', n(3), '3 類以上商機', '最適合整包談'],
+      ['2', n(2), '2 類以上商機', '可以搭配銷售'],
+      ['1', n(1), '至少 1 類商機', '分數 50 以上的類別'],
+      ['', live.length - n(1), '暫無商機', '每一類都低於 50 分']
+    ];
+    let html = '<section class="card intro"><h2>同時看 6 種服務，問題疊越多的工廠排越前面</h2><p class="note">每家工廠會用 6 種服務類別各自評分（規則與單一類別完全相同）。某一類達 50 分以上，就算一個「商機方向」。商機數越多，越適合由一個窗口一次處理；點任何一個類別分數，可看到該類的計分理由與證據。' + (excl ? '依「產品設定」的地區、產業或規模條件，另有 ' + excl + ' 個廠區被排除，所有類別一致套用。' : '') + '</p></section>';
+    html += '<section class="stats mt">' + stats.map((s, i) => '<button class="stat' + (i === 0 ? ' accent' : '') + '" data-act="bstat" data-k="' + s[0] + '" aria-pressed="' + (bf.min === s[0] && i < 3) + '"><span class="v">' + s[1] + '</span><span class="l">' + h(s[2]) + '</span><small>' + h(s[3]) + '</small></button>').join('') + '</section>';
+    html += '<section class="card mt"><div class="filters">' +
+      '<label class="f fq"><span>搜尋名稱、統編、管制事業編號或關鍵字</span><input type="search" id="bf-q" data-bf="q" value="' + h(bf.q) + '" placeholder="例如：電鍍、DEMO-E0001、桃園" autocomplete="off"></label>' +
+      sel('min', '商機數', [['1', '至少 1 類'], ['2', '2 類以上'], ['3', '3 類以上']], '全部（含暫無商機）') +
+      sel('has', '必須包含的類別', C.PRODUCTS.map(p => [p.id, p.name])) +
+      sel('county', '縣市', counties.map(c => c ? [c, c] : ['__none', '位置未確認'])) +
+      sel('watch', '收藏', [['starred', '已收藏'], ['unstarred', '未收藏']]) +
+      '</div></section><div id="onestopResults"></div>';
+    return html;
+  }
+  function renderOnestopResults() {
+    const box = $('#onestopResults'); if (!box) return;
+    const rows = filteredBundle(), all = allBundle();
+    const excl = all.filter(r => r.all.excluded.length).length;
+    const pages = Math.max(1, Math.ceil(rows.length / state.per));
+    if (state.bpage > pages) state.bpage = pages;
+    const slice = rows.slice((state.bpage - 1) * state.per, state.bpage * state.per);
+    let html = '<div class="res-bar"><div><b class="num">' + rows.length + '</b> 個廠區' + (excl ? '｜<label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" id="bf-showExcluded" data-bf="showExcluded"' + (state.bf.showExcluded ? ' checked' : '') + '>顯示被產品設定排除的 ' + excl + ' 個</label>' : '') + '</div>' +
+      '<div class="row"><label class="prod-switch"><span>排序</span><select id="bsortSel" aria-label="排序方式">' + opt('stack', '商機數多→少', state.bsort) + opt('best', '最高分高→低', state.bsort) + opt('name', '名稱', state.bsort) + '</select></label><button class="btn" data-act="b-export"' + (rows.length ? '' : ' disabled') + '>匯出目前結果 CSV</button></div></div>';
+    if (!rows.length) {
+      box.innerHTML = html + '<div class="card empty"><b>沒有符合條件的廠區</b>試著把「商機數」改成「全部」，或清除其他篩選。<div class="row mt" style="justify-content:center"><button class="btn" data-act="b-clear">清空篩選</button></div></div>';
+      return;
+    }
+    const head = ['', '工廠／廠區', '商機數', '各類別分數（點擊看理由）', '最高分類別', '主要訊號', '許可期限', '操作'];
+    html += '<div class="tbl scroll"><table class="stack os"><thead><tr>' + head.map((x, i) => '<th>' + (i === 0 ? '<span class="sr">收藏</span>' : h(x)) + '</th>').join('') + '</tr></thead><tbody>' +
+      slice.map(({ fac, all: a }) => {
+        const w = watchOf(fac) || {};
+        const b = a.best;
+        const ps = b.lead.permit;
+        const sigs = []; a.opps.forEach(x => x.lead.activeSignals.forEach(s => { if (!sigs.some(y => y.label === s.label)) sigs.push(s); }));
+        const cells = [
+          '<button class="icon-btn star' + (w.starred ? ' on' : '') + '" data-act="star" data-id="' + h(fac.id) + '" aria-pressed="' + !!w.starred + '" aria-label="' + (w.starred ? '取消收藏 ' : '收藏 ') + h(fac.name) + '">' + (w.starred ? '★' : '☆') + '</button>',
+          '<div class="nm">' + h(fac.name) + '</div><div class="sub">' + h((fac.county || '位置未確認') + ' ' + (fac.district || '')) + ' · ' + h(fac.industry || '產業未提供') + '</div>' + (a.excluded.length ? '<div class="sub" style="color:var(--amber)">排除：' + h(a.excluded.join('、')) + '</div>' : ''),
+          a.count ? '<span class="sc">' + a.count + '</span> <span class="sub">類</span><div class="sub">' + (a.priorityCount ? '其中 ' + a.priorityCount + ' 類優先研究' : '皆為待確認') + '</div>' : '<span class="muted">0</span><div class="sub">暫無商機</div>',
+          '<div class="pcs">' + a.per.map(x => pchip(fac, x)).join('') + '</div>',
+          b.lead.tier === 'low' ? '<span class="muted">—</span>' : h(b.name) + '<div class="sub"><span class="num">' + b.lead.score + '</span> 分 · 信心 ' + h(b.lead.confidence) + '</div>',
+          sigs.length ? '<div class="chips">' + sigs.slice(0, 3).map(s => '<span class="badge sig" title="' + h(s.label) + '">' + h(C.SIGNAL_LABEL[s.type]) + '</span>').join('') + '</div>' : '<span class="muted">無計分訊號</span>',
+          ps.permit && ps.permit.edate ? h(ps.permit.edate) + '<div class="sub">' + h(ps.label) + '</div>' : '<span class="muted">' + h(ps.label) + '</span>',
+          '<button class="btn sm" data-act="open" data-id="' + h(fac.id) + '" data-prod="' + b.productId + '">查看</button>'
+        ];
+        return '<tr class="click" tabindex="0" data-act="open" data-id="' + h(fac.id) + '" data-prod="' + b.productId + '">' + cells.map((c, i) => '<td data-l="' + head[i].replace(/（.*）/, '') + '">' + c + '</td>').join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+    html += '<div class="pager"><span class="note">第 ' + state.bpage + ' / ' + pages + ' 頁｜色塊：深藍＝優先研究 75+、淺藍＝待確認 50–74、灰＝低於 50｜商機數是可研究的方向，不是成交數或預算</span><button class="btn sm" data-act="b-page" data-p="' + (state.bpage - 1) + '"' + (state.bpage <= 1 ? ' disabled' : '') + '>上一頁</button><button class="btn sm" data-act="b-page" data-p="' + (state.bpage + 1) + '"' + (state.bpage >= pages ? ' disabled' : '') + '>下一頁</button></div>';
+    box.innerHTML = html;
+  }
+
   /* ---------- 詳情 ---------- */
   function lineChart(series) {
     return '<svg class="chart" data-series="' + h(JSON.stringify(series.points.map(p => [p.start, p.value]))) + '" data-unit="' + h(series.unit) + '" height="170" width="100%" role="img" aria-label="' + h(series.label + ' 申報歷史') + '"></svg>';
@@ -312,7 +399,9 @@
   function renderDrawer() {
     const r = rowById(state.detail); const dr = $('#drawer');
     if (!r) { closeDetail(); return; }
-    const { fac, lead } = r; const d = ds(); const w = watchOf(fac) || {};
+    const fac = r.fac; const lead = detailLead(fac.id) || r.lead; const d = ds(); const w = watchOf(fac) || {};
+    const bun = bundleById(fac.id);
+    const curPid = state.detailProd || state.profile.productId;
     const src = fac.sources[0] || {};
     const tl = [];
     fac.permits.forEach(p => { if (p.sdate) tl.push([p.sdate, '許可 ' + p.perNo + ' 起始']); if (p.edate) tl.push([p.edate, '許可 ' + p.perNo + ' 截止']); else tl.push(['', '許可 ' + p.perNo + ' 截止日缺失或未解析（原值：' + (p.edateRaw || '空白') + '）']); });
@@ -322,6 +411,11 @@
     const waterRows = fac.discharges;
     let html = '<div class="dr-head"><div style="flex:1"><div class="chips" style="margin:0 0 6px">' + (fac.isDemo ? '<span class="badge b-demo">示範工廠（虛構）</span>' : '<span class="badge b-import">匯入資料</span>') + badgeTier(lead.tier) + badgeConf(lead.confidence) + '</div><h2>' + h(fac.name) + '</h2><div class="note">' + h((fac.county || '位置未確認') + ' ' + (fac.district || '')) + ' · ' + h(fac.industry || '產業未提供') + '</div></div>' +
       '<button class="icon-btn star' + (w.starred ? ' on' : '') + '" data-act="star" data-id="' + h(fac.id) + '" aria-pressed="' + !!w.starred + '" aria-label="' + (w.starred ? '取消收藏' : '加入追蹤') + '">' + (w.starred ? '★' : '☆') + '</button><button class="icon-btn" data-act="close-detail" id="drawerClose" aria-label="關閉詳情">✕</button></div><div class="dr-body">';
+    // 各服務類別（一站式）
+    if (bun) {
+      const a = bun.all;
+      html += '<section class="card"><div class="row sp"><h3>各服務類別分數</h3><span class="note">點類別切換下方的計分與證據</span></div><div class="pcs dr-pcs">' + a.per.map(x => pchip(fac, x, curPid).replace('data-act="open"', 'data-act="d-prod"')).join('') + '</div><p class="note">' + (a.count ? a.count + ' 類達 50 分以上（' + a.opps.map(x => x.short).join('、') + '），可一起評估；' : '目前每一類都低於 50 分；') + '各類別獨立計分，商機數不是成交數或預算。</p></section>';
+    }
     // 分數
     html += '<section class="card"><div class="big"><span class="s">' + lead.score + '</span><div><div><b>' + C.TIER_LABEL[lead.tier] + '</b>｜' + h(lead.product) + '</div><div class="note">證據信心「' + lead.confidence + '」：' + h(lead.confidenceReasons.join('；')) + '</div></div></div>';
     html += '<h3 class="mt">分項計分</h3><div class="bk">' + lead.breakdown.map(b => '<div class="bk-row"><span>' + h(b.label) + '</span><span class="track"><i style="width:' + (b.got / b.max * 100) + '%"></i></span><b>' + b.got + ' / ' + b.max + '</b><span class="why">' + h(b.reason) + '</span></div>').join('') + '</div>';
@@ -358,13 +452,14 @@
     dr.innerHTML = html;
     drawCharts(dr);
   }
-  function openDetail(id) {
+  function openDetail(id, prod) {
     state.lastFocus = document.activeElement; state.detail = id;
+    state.detailProd = prod && C.PRODUCTS.some(p => p.id === prod) ? prod : null;
     $('#drawer').hidden = false; $('#drawerBg').hidden = false; renderDrawer();
     $('#drawer').scrollTop = 0; const c = $('#drawerClose'); if (c) c.focus();
   }
   function closeDetail() {
-    state.detail = null; $('#drawer').hidden = true; $('#drawerBg').hidden = true; $('#drawer').innerHTML = '';
+    state.detail = null; state.detailProd = null; $('#drawer').hidden = true; $('#drawerBg').hidden = true; $('#drawer').innerHTML = '';
     if (state.lastFocus && document.contains(state.lastFocus)) state.lastFocus.focus();
   }
   function mdToHtml(md, title) {
@@ -556,9 +651,10 @@
   function render() {
     renderChrome();
     const v = state.view;
-    const html = v === 'overview' ? vOverview() : v === 'radar' ? vRadar() : v === 'watchlist' ? vWatchlist() : v === 'profile' ? vProfile() : vSources();
+    const html = v === 'overview' ? vOverview() : v === 'onestop' ? vOnestop() : v === 'radar' ? vRadar() : v === 'watchlist' ? vWatchlist() : v === 'profile' ? vProfile() : vSources();
     $('#view').innerHTML = html;
     if (v === 'radar') renderRadarResults();
+    if (v === 'onestop') renderOnestopResults();
     if (state.detail) { if (rowById(state.detail)) renderDrawer(); else closeDetail(); }
   }
   function go(v) {
@@ -571,7 +667,7 @@
     render(); window.scrollTo(0, 0);
   }
   function setMode(m) {
-    state.mode = m; store.set(KEY.mode, m); state.f = defaultFilters(); state.page = 1; state.pdraft = null; memo.key = '';
+    state.mode = m; store.set(KEY.mode, m); state.f = defaultFilters(); state.page = 1; state.bf = defaultBFilters(); state.bpage = 1; bmemo.key = ''; state.pdraft = null; memo.key = '';
     if (state.detail) closeDetail();
     render(); toast(m === 'demo' ? '已切換到示範資料' : (state.imported ? '已切換到匯入資料' : '已切換到匯入模式（尚無資料）'));
   }
@@ -587,7 +683,12 @@
     const act = t.dataset.act, id = t.dataset.id;
     if (t.tagName === 'TR' && e.target.closest('button,a,input,select,label')) return;
     switch (act) {
-      case 'open': openDetail(id); break;
+      case 'open': openDetail(id, t.dataset.prod); break;
+      case 'd-prod': state.detailProd = t.dataset.prod; { const sc = $('#drawer').scrollTop; renderDrawer(); $('#drawer').scrollTop = sc; const b = $('#drawer [data-act="d-prod"][data-prod="' + t.dataset.prod + '"]'); if (b) b.focus(); } break;
+      case 'bstat': state.bf.min = t.dataset.k; state.bpage = 1; render(); break;
+      case 'b-clear': state.bf = defaultBFilters(); state.bf.min = ''; state.bpage = 1; render(); break;
+      case 'b-page': state.bpage = Math.max(1, +t.dataset.p); renderOnestopResults(); $('#onestopResults').scrollIntoView({ block: 'start' }); break;
+      case 'b-export': { const d = ds(); saveFile('一站式商機_' + (d.kind === 'demo' ? '示範資料' : '匯入資料') + '_' + TODAY + '.csv', C.bundleCSV(filteredBundle(), d, watchOf), 'text/csv;charset=utf-8'); break; }
       case 'close-detail': closeDetail(); break;
       case 'star': { const r = rowById(id); if (!r) break; const w = watchOf(r.fac) || {}; setWatch(r.fac, { starred: !w.starred }); toast(w.starred ? '已移出追蹤清單' : '已加入追蹤清單（狀態：待研究）'); render(); break; }
       case 'unstar': { const w = state.watch[t.dataset.k]; if (w) { w.starred = false; store.set(KEY.watch, state.watch); } render(); break; }
@@ -601,7 +702,8 @@
       case 'export-csv': { const d = ds(); const csv = C.leadsCSV(filtered(), d, watchOf); saveFile('水處理商機_' + (d.kind === 'demo' ? '示範資料' : '匯入資料') + '_' + TODAY + '.csv', csv, 'text/csv;charset=utf-8'); break; }
       case 'md-copy': case 'md-dl': case 'html-dl': {
         const r = rowById(state.detail); if (!r) break; const d = ds();
-        const md = C.leadMarkdown(r.fac, r.lead, d, watchOf(r.fac));
+        const bun = bundleById(r.fac.id);
+        const md = C.leadMarkdown(r.fac, detailLead(r.fac.id) || r.lead, d, watchOf(r.fac), bun && bun.all);
         const base = '商機摘要_' + r.fac.name.replace(/[\\/:*?"<>|\s]+/g, '_') + '_' + TODAY;
         if (act === 'md-copy') { if (!(await copyText(md))) showText('商機摘要（Markdown）', md, '剪貼簿不可用，請手動複製。'); }
         else if (act === 'md-dl') saveFile(base + '.md', md, 'text/markdown;charset=utf-8');
@@ -629,7 +731,7 @@
         const ok = await modal('清除匯入資料？', '<p>會從此瀏覽器刪除匯入的資料集（' + h(state.imported ? state.imported.facilities.length : 0) + ' 個廠區）。追蹤清單與設定不受影響。此動作無法復原，需要時請重新匯入檔案。</p>', [{ label: '清除', cls: 'danger', value: true }, { label: '取消', value: false }]);
         if (!ok) break;
         state.imported = null; try { await idb.del('import'); } catch (err) { /* 無法使用 */ }
-        memo.key = ''; render(); toast('已清除匯入資料');
+        memo.key = ''; bmemo.key = ''; render(); toast('已清除匯入資料');
         break;
       }
       case 'cfg-export': exportConfig(); break;
@@ -645,6 +747,7 @@
   let qTimer;
   document.addEventListener('input', e => {
     const el = e.target;
+    if (el.dataset.bf === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.bf.q = el.value; state.bpage = 1; renderOnestopResults(); }, 180); return; }
     if (el.dataset.f === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.f.q = el.value; state.page = 1; renderRadarResults(); }, 180); return; }
     if (el.dataset.w === 'note') { clearTimeout(qTimer); qTimer = setTimeout(() => { const r = rowById(el.dataset.id); if (r) { setWatch(r.fac, { note: el.value, starred: true }); renderChrome(); } }, 400); return; }
     if (el.dataset.p === 'keywords' || el.dataset.p === 'minValue' || el.dataset.p === 'excludes') { readProfileForm(); updateSaveBar(); return; }
@@ -657,6 +760,8 @@
       if (state.pdraft) state.pdraft.productId = el.value;
       state.page = 1; render(); toast('已切換產品類別並重新計算'); return;
     }
+    if (el.dataset.bf && el.dataset.bf !== 'q') { state.bf[el.dataset.bf] = el.type === 'checkbox' ? el.checked : el.value; state.bpage = 1; if (el.dataset.bf === 'min') render(); else renderOnestopResults(); return; }
+    if (el.id === 'bsortSel') { state.bsort = el.value; state.bpage = 1; renderOnestopResults(); return; }
     if (el.dataset.f) { state.f[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; state.page = 1; renderRadarResults(); return; }
     if (el.id === 'sortSel') { const [k, d] = el.value.split('|'); state.sort = { key: k, dir: d }; renderRadarResults(); return; }
     if (el.dataset.w === 'status' || el.dataset.w === 'remind') {
@@ -675,7 +780,7 @@
   document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.remove('over'); readImportMeta(); loadFile(e.dataTransfer.files[0]); } });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { if (modalResolve) modalResolve(-1); else if (state.detail) closeDetail(); else $('#side').classList.remove('open'); }
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.click')) { e.preventDefault(); openDetail(e.target.dataset.id); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.click')) { e.preventDefault(); openDetail(e.target.dataset.id, e.target.dataset.prod); }
   });
   window.addEventListener('hashchange', route);
 
@@ -685,11 +790,14 @@
     if (saved.f) state.f = Object.assign(defaultFilters(), saved.f);
     if (saved.sort) state.sort = saved.sort;
     if (saved.page) state.page = saved.page;
+    if (saved.bf) state.bf = Object.assign(defaultBFilters(), saved.bf);
+    if (saved.bsort) state.bsort = saved.bsort;
+    if (saved.bpage) state.bpage = saved.bpage;
     route();
-    if (saved.detail && rowById(saved.detail)) openDetail(saved.detail);
-    idb.get('import').then(d => { state.importLoading = false; if (d && d.facilities) { state.imported = d; memo.key = ''; } render(); }, () => { state.importLoading = false; idbOk = false; render(); });
+    if (saved.detail && rowById(saved.detail)) openDetail(saved.detail, saved.detailProd);
+    idb.get('import').then(d => { state.importLoading = false; if (d && d.facilities) { state.imported = d; memo.key = ''; bmemo.key = ''; } render(); }, () => { state.importLoading = false; idbOk = false; render(); });
   }
   const hot = window.claude && window.claude.hot;
-  if (hot && hot.snapshot) hot.snapshot(() => ({ f: state.f, sort: state.sort, page: state.page, detail: state.detail }));
+  if (hot && hot.snapshot) hot.snapshot(() => ({ f: state.f, sort: state.sort, page: state.page, bf: state.bf, bsort: state.bsort, bpage: state.bpage, detail: state.detail, detailProd: state.detailProd }));
   if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
 }

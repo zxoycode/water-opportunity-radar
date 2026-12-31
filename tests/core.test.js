@@ -1,4 +1,4 @@
-// 執行：node --test tests/
+// 執行：node --test tests/core.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -192,4 +192,50 @@ test('Markdown 摘要包含分數拆解、證據、限制與資料模式', () =>
 test('樣本 CSV 檔與程式內建樣本一致', () => {
   const file = fs.readFileSync(path.join(__dirname, '..', 'samples', 'sample_ems_s_03_format.csv'), 'utf8');
   assert.equal(file.replace(/^\uFEFF/, ''), SAMPLE_CSV);
+});
+
+test('一站式總覽：每類獨立計分、與單類別結果一致、依商機數排序', () => {
+  const p = prof();
+  const rows = demo.facilities.map(fac => ({ fac, all: C.evaluateAll(fac, p, { base: BASE }) }));
+  rows.forEach(({ fac, all }) => {
+    assert.equal(all.per.length, C.PRODUCTS.length);
+    all.per.forEach(x => assert.equal(x.lead.score, C.evaluate(fac, prof({ productId: x.productId }), { base: BASE }).score, fac.name + ' ' + x.productId));
+    assert.equal(all.count, all.per.filter(x => x.lead.score >= 50).length);
+    assert.ok(all.priorityCount <= all.count);
+    assert.equal(all.best.lead.score, Math.max(...all.per.map(x => x.lead.score)));
+  });
+  const sorted = C.sortBundle(rows, 'stack');
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i - 1].all.count >= sorted[i].all.count, '商機數由多到少');
+  assert.ok(sorted[0].all.count >= 3, '示範資料中有多類別疊加的廠區');
+  // 沒有任何訊號的廠區（Q 廠）每一類都低於 50，不會被算成商機
+  const g = byName(rows, '玻璃 Q');
+  assert.equal(g.all.count, 0);
+});
+
+test('一站式總覽：篩選商機數、必含類別、排除條件一致套用', () => {
+  const p = prof({ regions: ['桃園市'] });
+  const rows = demo.facilities.map(fac => ({ fac, all: C.evaluateAll(fac, p, { base: BASE }) }));
+  const none = () => null;
+  const shown = C.filterBundle(rows, { min: 0 }, none);
+  assert.ok(shown.every(r => r.fac.county === '桃園市'), '服務地區外的廠區預設隱藏');
+  assert.ok(C.filterBundle(rows, { showExcluded: true }, none).length > shown.length);
+  rows.forEach(r => r.all.per.forEach(x => assert.deepEqual(x.lead.excluded, r.all.excluded)));
+  const all = demo.facilities.map(fac => ({ fac, all: C.evaluateAll(fac, prof(), { base: BASE }) }));
+  assert.ok(C.filterBundle(all, { min: 3 }, none).every(r => r.all.count >= 3));
+  assert.ok(C.filterBundle(all, { has: 'consulting' }, none).every(r => r.all.opps.some(x => x.productId === 'consulting')));
+});
+
+test('一站式 CSV 與摘要：標示模式、各類別分數、防公式注入、不宣稱成交', () => {
+  const rows = demo.facilities.map(fac => ({ fac, all: C.evaluateAll(fac, prof(), { base: BASE }) }));
+  rows[0].fac = Object.assign({}, rows[0].fac, { name: '=HYPERLINK("x")' });
+  const csv = C.bundleCSV(rows, demo, () => null);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes('示範資料（虛構，非真實工廠）'));
+  C.PRODUCTS.forEach(pr => assert.ok(csv.split('\r\n')[0].includes(pr.name + ' 分數')));
+  assert.ok(csv.includes(`"'=HYPERLINK(""x"")"`));
+  const r = rows.find(x => x.all.count >= 3);
+  const md = C.leadMarkdown(r.fac, r.all.best.lead, demo, null, r.all);
+  assert.ok(md.includes('一站式總覽'));
+  assert.ok(md.includes('不是成交數或預算'));
+  C.PRODUCTS.forEach(pr => assert.ok(md.includes(pr.name)));
 });

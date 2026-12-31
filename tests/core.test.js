@@ -191,7 +191,9 @@ test('Markdown 摘要包含分數拆解、證據、限制與資料模式', () =>
 
 test('樣本 CSV 檔與程式內建樣本一致', () => {
   const file = fs.readFileSync(path.join(__dirname, '..', 'samples', 'sample_ems_s_03_format.csv'), 'utf8');
-  assert.equal(file.replace(/^\uFEFF/, ''), SAMPLE_CSV);
+  // 換行符號依作業系統可能是 \r\n 或 \n（Windows 簽出會轉換），比對前先統一
+  const norm = s => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  assert.equal(norm(file), norm(SAMPLE_CSV));
 });
 
 test('一站式總覽：每類獨立計分、與單類別結果一致、依商機數排序', () => {

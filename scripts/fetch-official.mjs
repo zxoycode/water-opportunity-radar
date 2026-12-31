@@ -17,14 +17,18 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchSortedPages } from './paging.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const C = require(path.join(ROOT, 'core.js'));
 
 const API = 'https://data.moenv.gov.tw/api/v2/';
-const PAGE = 1000;
+const PAGE = 1000;           // API 每次最多回 1000 列（更大的 limit 會被忽略）
 const MAX_ROWS = 1500000;
+const YEARS = 3;             // 申報資料只抓最近 3 年（全部約 200 萬列，抓不完也用不到）
+// 只取網站會用到的欄位，傳輸量約少一半以上
+const EMS_FIELDS = 'ems_no,fac_name,address,ban,per_no,per_type,per_sdate,per_edate,per_item,per_water,per_recycle,let,let_watertype,emi_sdate,emi_edate,emi_water,emi_waterunit,emi_item,emi_value,emi_units,longitude,latitude';
 const OUT_DIR = path.join(process.env.OUT_DIR || path.join(ROOT, 'data'));
 const KEY = (process.env.MOENV_API_KEY || '').trim();
 const FIX = process.env.OFFLINE_FIXTURES ? path.resolve(process.env.OFFLINE_FIXTURES) : '';
@@ -32,15 +36,16 @@ const NOW = process.env.FAKE_NOW ? new Date(process.env.FAKE_NOW) : new Date();
 const log = (...a) => console.log('[fetch-official]', ...a);
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function getPage(dataset, offset) {
+async function getPage(dataset, offset, extra = {}) {
   const u = new URL(API + dataset);
   u.searchParams.set('format', 'json');
   u.searchParams.set('offset', String(offset));
   u.searchParams.set('limit', String(PAGE));
+  for (const [k, v] of Object.entries(extra)) u.searchParams.set(k, String(v));
   u.searchParams.set('api_key', KEY);
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
     try {
-      const res = await fetch(u, { signal: AbortSignal.timeout(60000), headers: { accept: 'application/json' } });
+      const res = await fetch(u, { signal: AbortSignal.timeout(120000), headers: { accept: 'application/json' } });
       const text = await res.text();
       if (/api_key\s*不存在|api_key.*(錯誤|無效)/.test(text)) throw Object.assign(new Error('API 金鑰無效或不存在，請確認 MOENV_API_KEY'), { fatal: true });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -48,7 +53,7 @@ async function getPage(dataset, offset) {
       const recs = Array.isArray(j) ? j : (j.records || (j.result && j.result.records) || []);
       return { records: recs, total: Number(j.total) || null };
     } catch (e) {
-      if (e.fatal || attempt === 4) throw e;
+      if (e.fatal || attempt === 5) throw e;
       log(dataset, 'offset', offset, '失敗（' + e.message + '），' + attempt * 5 + ' 秒後重試');
       await sleep(attempt * 5000);
     }
@@ -70,6 +75,30 @@ async function fetchAll(dataset) {
   return all;
 }
 
+/** 許可＋申報：依 ems_no 排序、只取最近 YEARS 年、只取必要欄位、同時 3 個請求；分頁邊界的廠區整批重抓。 */
+async function fetchEms() {
+  if (FIX) return fetchAll('ems_s_03');
+  const cutoff = C.iso(new Date(NOW.getFullYear() - YEARS, NOW.getMonth(), NOW.getDate()));
+  const base = { fields: EMS_FIELDS };
+  log('只抓申報起始日晚於', cutoff, '的資料');
+  const recent = r => { const d = C.parseDate(r.emi_sdate).iso; return d && d > cutoff; };
+  const { rows, pages, boundaryKeys } = await fetchSortedPages({
+    keyOf: r => r.ems_no,
+    getPage: async offset => (await getPage('ems_s_03', offset, { ...base, sort: 'ems_no asc', filters: 'emi_sdate,GR,' + cutoff })).records,
+    refetchKey: async ems => {
+      const out = [];
+      for (let offset = 0; offset < 100000; offset += PAGE) {
+        const { records } = await getPage('ems_s_03', offset, { ...base, filters: 'ems_no,EQ,' + ems });
+        out.push(...records.filter(recent));
+        if (records.length < PAGE) break;
+      }
+      return out;
+    },
+    log: (...a) => log('EMS_S_03', ...a)
+  });
+  log('EMS_S_03 共', pages, '頁；分頁邊界重抓', boundaryKeys, '個廠區');
+  return rows;
+}
 /** 讓檔案小一點：每條申報序列只留最近 8 期、原始列只留 3 列。 */
 function trimDataset(ds) {
   ds.facilities.forEach(f => {
@@ -90,7 +119,16 @@ function latestImportDate(records) {
   }
   return best;
 }
-const hashOf = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+/** 與順序無關的雜湊：API 回傳順序每次不同，先把每列轉成字串排序再逐列雜湊（避免一次組出超大字串）。 */
+function hashRows(...lists) {
+  const h = createHash('sha256');
+  for (const list of lists) {
+    const sigs = list.map(r => JSON.stringify(Object.keys(r).sort().map(k => [k, r[k]]))).sort();
+    for (const s of sigs) h.update(s).update('\n');
+    h.update('\u0000');
+  }
+  return h.digest('hex');
+}
 
 async function main() {
   if (!KEY && !FIX) {
@@ -103,14 +141,16 @@ async function main() {
   try { prev = JSON.parse(await readFile(metaPath, 'utf8')); } catch { /* 第一次執行 */ }
 
   log('抓取 EMS_S_03 …');
-  const ems = await fetchAll('ems_s_03');
+  const t0 = Date.now();
+  const ems = await fetchEms();
+  log('EMS_S_03 花費', Math.round((Date.now() - t0) / 1000), '秒');
   log('EMS_S_03', ems.length, '列');
   let eiaRaw = [];
   try { log('抓取 EIA_P_12 …'); eiaRaw = await fetchAll('eia_p_12'); log('EIA_P_12', eiaRaw.length, '列'); }
   catch (e) { if (e.fatal) throw e; log('環評資料抓取失敗，這次只更新許可資料：', e.message); }
   if (!ems.length) throw new Error('EMS_S_03 沒有任何資料，停止（不覆蓋既有檔案）');
 
-  const hash = hashOf([ems, eiaRaw]);
+  const hash = hashRows(ems, eiaRaw);
   const today = C.iso(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate()));
   if (prev && prev.hash === hash) {
     const last = prev.lastCheckedAt ? new Date(prev.lastCheckedAt) : new Date(0);

@@ -291,3 +291,42 @@ test('自動抓取腳本：離線測試檔可產生資料，第二次無變更�
   assert.equal(noKey.status, 2);
   assert.ok(noKey.stderr.includes('MOENV_API_KEY'));
 });
+
+test('分頁抓取：同廠區內順序每次不同時，邊界廠區整批重抓，結果不漏不重', async () => {
+  const { fetchSortedPages } = await import('../scripts/paging.mjs');
+  // 假資料：300 個廠區，每廠 1～40 列（含一個超過一頁的大廠）
+  const truth = [];
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let f = 0; f < 300; f++) {
+    const n = f === 123 ? 260 : 1 + Math.floor(rnd() * 40);
+    for (let j = 0; j < n; j++) truth.push({ ems_no: 'E' + String(f).padStart(4, '0'), seq: j });
+  }
+  // 模擬 API：依 ems_no 排序，但同一 ems_no 內每次請求都重新洗牌
+  const sortedShuffled = () => {
+    const groups = {};
+    truth.forEach(r => (groups[r.ems_no] = groups[r.ems_no] || []).push(r));
+    return Object.keys(groups).sort().flatMap(k => groups[k].map(r => ({ ...r })).sort(() => rnd() - 0.5));
+  };
+  const pageSize = 100;
+  let calls = 0;
+  const res = await fetchSortedPages({
+    pageSize, concurrency: 3, keyOf: r => r.ems_no,
+    getPage: async off => { calls++; return sortedShuffled().slice(off, off + pageSize); },
+    refetchKey: async k => truth.filter(r => r.ems_no === k).map(r => ({ ...r }))
+  });
+  const sig = r => r.ems_no + '#' + r.seq;
+  const got = res.rows.map(sig);
+  assert.equal(new Set(got).size, got.length, '不應有重複列');
+  assert.deepEqual([...got].sort(), truth.map(sig).sort(), '應與真實資料完全相同');
+  assert.ok(res.boundaryKeys > 0, '測試資料應包含切在廠區中間的分頁邊界');
+
+  // 對照組：不處理邊界時，同樣的洗牌會造成漏列或重複（證明這個測試抓得到問題）
+  let naive = [];
+  for (let off = 0; off < truth.length; off += pageSize) naive.push(...sortedShuffled().slice(off, off + pageSize));
+  const ns = naive.map(sig);
+  assert.ok(new Set(ns).size < ns.length, '不處理邊界時應出現重複列');
+
+  // 超過上限要明確失敗，不能默默回傳不完整資料
+  await assert.rejects(fetchSortedPages({ pageSize: 10, concurrency: 2, maxRows: 50, keyOf: r => r.ems_no,
+    getPage: async off => truth.slice(off, off + 10), refetchKey: async () => [] }), /超過上限/);
+});

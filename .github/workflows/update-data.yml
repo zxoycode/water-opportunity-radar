@@ -17,7 +17,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90     # 許可資料約 40 萬列，平常 10～20 分鐘
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +31,7 @@ jobs:
       - name: 抓取環境部資料（許可＋環評）
         env:
           MOENV_API_KEY: ${{ secrets.MOENV_API_KEY }}
+          NODE_OPTIONS: --max-old-space-size=8192
         run: node scripts/fetch-official.mjs
 
       - name: 有變更才提交

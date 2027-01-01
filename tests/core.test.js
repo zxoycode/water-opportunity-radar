@@ -278,8 +278,10 @@ test('自動抓取腳本：離線測試檔可產生資料，第二次無變更�
   execFileSync(process.execPath, [script], { env, stdio: 'pipe' });
   const js = fs.readFileSync(path.join(out, 'official.js'), 'utf8');
   const sandbox = {}; new Function('window', js)(sandbox);
-  const d = sandbox.WROfficial;
+  assert.equal(sandbox.WROfficial.format, C.COMPACT_FORMAT, '官方資料以精簡格式寫出');
+  const d = C.expandOfficial(sandbox.WROfficial);
   assert.equal(d.kind, 'official');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'official-meta.json'), 'utf8')).format, C.COMPACT_VERSION);
   assert.equal(d.facilities.length, 3);
   assert.equal(d.dataDate, '2026-12-03', '資料日期取自官方 importdate');
   assert.equal(d.eia.items.length, 4, '非工業且未對應的道路案被濾掉');
@@ -329,4 +331,119 @@ test('分頁抓取：同廠區內順序每次不同時，邊界廠區整批重�
   // 超過上限要明確失敗，不能默默回傳不完整資料
   await assert.rejects(fetchSortedPages({ pageSize: 10, concurrency: 2, maxRows: 50, keyOf: r => r.ems_no,
     getPage: async off => truth.slice(off, off + 10), refetchKey: async () => [] }), /超過上限/);
+});
+
+/* ---------------- 官方資料精簡格式（compact v2） ---------------- */
+const FIX_DIR = path.join(__dirname, 'fixtures');
+const readFix = n => { const j = JSON.parse(fs.readFileSync(path.join(FIX_DIR, n + '.json'), 'utf8')); return Array.isArray(j) ? j : j.records; };
+/** 產生接近官方 EMS_S_03 形狀的假資料（含申報）：每廠 2 個處理單元、12 期、5 個水質項目。 */
+function synthEms(nFac) {
+  const items = [['化學需氧量', 'mg/L'], ['生化需氧量', 'mg/L'], ['懸浮固體', 'mg/L'], ['氫離子濃度指數', ''], ['真色色度', '']];
+  const rows = [];
+  for (let f = 0; f < nFac; f++) {
+    const ems = 'SYN-' + String(f).padStart(5, '0');
+    for (let u = 0; u < 2; u++) for (let p = 0; p < 12; p++) for (const [it, unit] of items) {
+      const y = 2024 + Math.floor(p / 4), q = p % 4;
+      const roc = f % 7 === 3; // 部分廠區用民國日期
+      const sd = roc ? (y - 1911) + '/' + String(q * 3 + 1).padStart(2, '0') + '/01' : y + '-' + String(q * 3 + 1).padStart(2, '0') + '-01';
+      rows.push({
+        ems_no: f % 11 === 5 ? '' : ems, fac_name: '假資料化工股份有限公司第' + f + '廠', address: '桃園市觀音區假資料路' + f + '號', ban: String(10000000 + f),
+        per_no: '桃市環水排許字第' + String(f).padStart(6, '0') + '號', per_type: '排放許可', per_sdate: '2022-03-01', per_edate: f % 5 === 0 ? '無' : '2027-0' + (1 + f % 9) + '-01',
+        per_item: u ? '污泥脫水機' : '生物處理槽', per_water: String(100 + f), per_recycle: f % 3 ? '' : '12.5',
+        let: 'D0' + (1 + (f % 2)), let_watertype: '河川', emi_sdate: p === 5 && f % 4 === 1 ? '待補' : sd, emi_edate: y + '-' + String(q * 3 + 3).padStart(2, '0') + '-28',
+        emi_water: String(50 + p * f % 97), emi_waterunit: f % 13 === 7 ? '' : 'CMD', emi_item: it, emi_value: p % 6 === 2 ? 'ND' : String((p * 1.7 + f) % 50), emi_units: unit,
+        longitude: String(121 + (f % 10) / 100), latitude: String(25 - (f % 10) / 100)
+      });
+    }
+  }
+  return rows;
+}
+/** 與 scripts/fetch-official.mjs 相同的組裝流程（不連網）。 */
+function buildOfficial(emsRows, eiaRaw) {
+  const ds = C.buildImportDataset(emsRows, C.suggestMapping(Object.keys(emsRows[0])), {
+    sourceName: '環境部 水污染源許可及申報資料（EMS_S_03）', sourceUrl: 'https://data.moenv.gov.tw/dataset/detail/EMS_S_03',
+    dataDate: '2026-12-03', fileName: 'API ems_s_03', waterUnit: ''
+  }, 1);
+  ds.id = 'official-0123456789ab';
+  ds.facilities.forEach((f, i) => { f.id = ds.id + ':' + i; f.sources[0].dataDate = '2026-12-03'; });
+  Object.assign(ds, { kind: 'official', label: '環境部公開資料', fetchedAt: '2026-12-31T00:00:00.000Z', importedAt: '2026-12-31T00:00:00.000Z' });
+  C.attachEia(ds, C.normalizeEia(eiaRaw));
+  ds.eia.totalRaw = eiaRaw.length;
+  // 同 trimDataset：每條申報序列最近 8 期、原始列 1 列
+  ds.facilities.forEach(f => {
+    const g = {};
+    f.discharges.forEach(d => { (g[d.kind + '|' + d.outlet + '|' + d.item] = g[d.kind + '|' + d.outlet + '|' + d.item] || []).push(d); });
+    f.discharges = Object.values(g).flatMap(l => l.sort((a, b) => String(a.start || a.startRaw).localeCompare(String(b.start || b.startRaw))).slice(-8));
+    f.rawRows = f.rawRows.slice(0, 1);
+  });
+  return ds;
+}
+const viaJson = x => JSON.parse(JSON.stringify(x));
+
+test('精簡格式：官方測試檔與合成申報資料 compact → JSON → expand 與原物件完全相同', () => {
+  const eiaRaw = readFix('eia_p_12');
+  for (const ems of [readFix('ems_s_03'), synthEms(40)]) {
+    const ds = buildOfficial(ems, eiaRaw);
+    const compact = viaJson(C.compactOfficial(ds));
+    assert.equal(compact.format, C.COMPACT_FORMAT);
+    assert.equal(compact.v, C.COMPACT_VERSION);
+    assert.deepEqual(C.expandOfficial(compact), viaJson(ds));
+  }
+  // 測試檔：環評對應到的事件改存成環評案索引、一般廠區不需要覆寫物件
+  const ds = buildOfficial(readFix('ems_s_03'), eiaRaw);
+  const compact = viaJson(C.compactOfficial(ds));
+  assert.ok(ds.eia.matched > 0);
+  assert.ok(compact.facilities.some(a => a[13].length && a[13].every(e => typeof e === 'number')), '環評事件存成索引');
+  assert.ok(compact.facilities.every(a => a.length === 14), '有 EMS_NO 且無衝突的廠區不需覆寫');
+  assert.ok(compact.eia.items.every(a => a.length === 16), '環評案不需覆寫');
+});
+
+test('精簡格式：還原後計分、趨勢、環評對應與原物件一致', () => {
+  const ds = buildOfficial(synthEms(40).concat(readFix('ems_s_03')), readFix('eia_p_12'));
+  const back = C.expandOfficial(viaJson(C.compactOfficial(ds)));
+  assert.ok(back.facilities.some(f => f.discharges.length >= 8), '合成資料應有申報序列');
+  const p = prof({ productId: 'engineering' });
+  ds.facilities.forEach((f, i) => {
+    assert.deepEqual(viaJson(C.evaluate(back.facilities[i], p, { base: BASE })), viaJson(C.evaluate(f, p, { base: BASE })));
+    assert.deepEqual(C.trendAnalysis(back.facilities[i]), C.trendAnalysis(f));
+  });
+  assert.equal(back.eia.matched, ds.eia.matched);
+  assert.deepEqual(back.eia.items.map(it => it.matchState), ds.eia.items.map(it => it.matchState));
+});
+
+test('精簡格式：規則推導不出的欄位以覆寫物件原樣保存；舊格式與 null 原樣通過', () => {
+  const ds = buildOfficial(synthEms(12), readFix('eia_p_12'));
+  const f0 = ds.facilities[0], f1 = ds.facilities[1];
+  f0.conflicts.push('名稱不一致：測試'); f0.products = '特殊'; f0.units[0].water = '非數字字串';
+  f1.discharges.push({ kind: 'other', outlet: 'X', item: 'Y', start: null, end: null, startRaw: '', endRaw: '', value: 1, raw: '1', unit: '' });
+  delete f1.isDemo;
+  ds.eia.items[0].matchFacIds = ['外部-id']; ds.eia.items[0].matchState = 'matched';
+  const compact = viaJson(C.compactOfficial(ds));
+  assert.equal(compact.facilities[0].length, 15, '有覆寫物件');
+  assert.deepEqual(C.expandOfficial(compact), viaJson(ds));
+  const old = viaJson(ds);
+  assert.equal(C.expandOfficial(old), old, '舊的完整格式原樣使用');
+  assert.equal(C.expandOfficial(null), null);
+  assert.equal(C.expandOfficial(undefined), null);
+  assert.throws(() => C.expandOfficial(Object.assign({}, compact, { v: 99 })), /版本/);
+});
+
+test('精簡格式：檔案大小明顯小於完整格式', () => {
+  const ds = buildOfficial(synthEms(150), readFix('eia_p_12'));
+  const full = Buffer.byteLength(JSON.stringify(ds), 'utf8');
+  const small = Buffer.byteLength(JSON.stringify(C.compactOfficial(ds)), 'utf8');
+  assert.ok(small < full * 0.3, '精簡後 ' + small + ' bytes，完整 ' + full + ' bytes（比例 ' + (small / full).toFixed(3) + '）');
+});
+
+test('自動抓取腳本：official.js 超過大小上限時報錯停止，不寫出任何檔案', () => {
+  const { spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'wr-big-'));
+  const env = Object.assign({}, process.env, { OFFLINE_FIXTURES: FIX_DIR, OUT_DIR: out, FAKE_NOW: '2026-12-31T00:00:00Z', MOENV_API_KEY: '', MAX_OFFICIAL_BYTES: '500' });
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'fetch-official.mjs')], { env, encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /official\.js 有 .*bytes.*超過.*GitHub 單檔上限 100 MB/);
+  assert.match(r.stdout, /official\.js 大小 [\d.]+ KB\s*（\d+ bytes/);
+  assert.equal(fs.existsSync(path.join(out, 'official.js')), false);
+  assert.equal(fs.existsSync(path.join(out, 'official-meta.json')), false);
 });

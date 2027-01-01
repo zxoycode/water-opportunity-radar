@@ -2,8 +2,14 @@
 {
   'use strict';
   const C = window.WRCore, D = window.WRDemo, SAMPLE = window.WRSample && window.WRSample.SAMPLE_CSV;
-  // 由 GitHub 排程自動產生的環境部公開資料（data/official.js）；沒有這個檔案時為 null
-  const OFFICIAL_DS = (() => { const o = window.WROfficial; return o && o.kind === 'official' && Array.isArray(o.facilities) && o.facilities.length ? o : null; })();
+  // 由 GitHub 排程自動產生的環境部公開資料（data/official.js）；沒有這個檔案時為 null。
+  // 新檔是精簡格式（compact v2），舊檔是完整物件，兩者都用 C.expandOfficial 轉成同一種結構。
+  const OFFICIAL_DS = (() => {
+    let o = null;
+    try { o = C.expandOfficial(window.WROfficial); } catch (e) { console.error('官方資料無法解析：', e); return null; }
+    window.WROfficial = null; // 釋放精簡格式占用的記憶體
+    return o && o.kind === 'official' && Array.isArray(o.facilities) && o.facilities.length ? o : null;
+  })();
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => [...(el || document).querySelectorAll(s)];
   const h = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

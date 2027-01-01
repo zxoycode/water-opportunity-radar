@@ -370,17 +370,169 @@
       if (it.matchState === 'matched') {
         matched++;
         const f = ds.facilities.find(x => x.id === it.matchFacIds[0]);
-        f.events.push({
-          type: it.type === 'other' ? 'new' : it.type, title: it.title, date: it.date,
-          status: it.inactive ? '已停止' : (it.progress || '審查進度未知'),
-          excerpt: [it.doctype, it.developtype, '開發單位：' + (it.developer || '未提供'), '基地：' + (it.baseloc || '未提供'), '審查進度（原文）：' + (it.progress || '未提供')].filter(Boolean).join('｜'),
-          source: { label: '環評書件查詢系統（案號 ' + (it.docno || '未提供') + '）', url: 'https://eiadoc.moenv.gov.tw/' },
-          eia: true, nameMatched: true
-        });
+        f.events.push(eiaEvent(it));
       } else if (it.matchState === 'ambiguous') ambiguous++; else none++;
     });
     ds.eia = { items, matched, ambiguous, none };
     if (ds.quality) ds.quality.hasEvents = matched > 0;
+    return ds;
+  }
+  /** 環評案 → 廠區計畫事件（attachEia 與精簡格式還原共用，確保兩邊產出一致）。 */
+  function eiaEvent(it) {
+    return {
+      type: it.type === 'other' ? 'new' : it.type, title: it.title, date: it.date,
+      status: it.inactive ? '已停止' : (it.progress || '審查進度未知'),
+      excerpt: [it.doctype, it.developtype, '開發單位：' + (it.developer || '未提供'), '基地：' + (it.baseloc || '未提供'), '審查進度（原文）：' + (it.progress || '未提供')].filter(Boolean).join('｜'),
+      source: { label: '環評書件查詢系統（案號 ' + (it.docno || '未提供') + '）', url: 'https://eiadoc.moenv.gov.tw/' },
+      eia: true, nameMatched: true
+    };
+  }
+
+  /* ---------------- 官方資料精簡格式（data/official.js，compact v2） ----------------
+   * 官方資料完整物件約 60～110 MB，超過 GitHub 單檔 100 MB 上限，所以改存精簡格式：
+   *  - 所有字串集中到字串表 S（依出現次數排序，常用的索引較短），欄位只存索引；
+   *  - 廠區、許可、處理單元、申報、環評案改成固定順序的陣列；
+   *  - 可推導的欄位不存：id、key、keyType、company、sources、dataDate、申報的 start/end/value（由原值重新解析）、
+   *    環評 date／matchState、由環評案產生的 events（存環評案索引）；
+   *  - 申報依「種類＋放流口＋項目」成串存放，同一串只存一次放流口與項目。
+   * 編碼時會立即解碼比對；任何無法由規則還原的欄位，原樣存進該筆的覆寫物件（最後一個元素），保證還原結果與原物件完全相同。
+   */
+  const COMPACT_FORMAT = 'wr-official-compact';
+  const COMPACT_VERSION = 2;
+  const stableJson = v => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x)) ? Object.keys(x).sort().reduce((o, key) => (o[key] = x[key], o), {}) : x);
+  const sameJson = (a, b) => stableJson(a) === stableJson(b);
+  const isPlainObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+
+  function encFacility(f, i, T, ctx) {
+    const permits = f.permits.map(p => [T(p.perNo), T(p.type), T(p.sdateRaw), T(p.edateRaw), p.conflict ? 1 : 0]);
+    const units = f.units.map(u => [T(u.name), u.water, u.recycle, T(u.permitNo)]);
+    const series = []; let cur = null;
+    f.discharges.forEach(d => {
+      if (!cur || cur.kind !== d.kind || cur.outlet !== d.outlet || cur.item !== d.item) {
+        cur = { kind: d.kind, outlet: d.outlet, item: d.item, arr: [d.kind === 'water' ? 0 : d.kind === 'conc' ? 1 : [T(d.kind)], T(d.outlet), T(d.item)] };
+        series.push(cur);
+      }
+      cur.arr.push(T(d.startRaw), T(d.endRaw), T(d.raw), T(d.unit));
+    });
+    const rawRows = f.rawRows.map(rr => [rr.row, ...ctx.rawCols.map(c => T(rr.values[c]))]);
+    const events = f.events.map(ev => {
+      const idx = (ctx.eventIdx.get(f.id) || []).find(j => sameJson(eiaEvent(ctx.items[j]), ev));
+      return idx != null ? idx : ev;
+    });
+    return [T(f.emsNo), T(f.name), T(f.address), T(f.ban), T(f.county), T(f.district), T(f.industry), f.lat, f.lng,
+      permits, units, series.map(s => s.arr), rawRows, events];
+  }
+  function decFacility(a, i, S, ctx) {
+    const emsNo = S(a[0]), name = S(a[1]);
+    const id = ctx.id + ':' + i;
+    const discharges = [];
+    a[11].forEach(s => {
+      const kind = s[0] === 0 ? 'water' : s[0] === 1 ? 'conc' : S(s[0][0]), outlet = S(s[1]), item = S(s[2]);
+      for (let j = 3; j < s.length; j += 4) {
+        const startRaw = S(s[j]), endRaw = S(s[j + 1]), raw = S(s[j + 2]);
+        discharges.push({ kind, outlet, item, start: ctx.date(startRaw), end: ctx.date(endRaw), startRaw, endRaw, value: num(raw), raw, unit: S(s[j + 3]) });
+      }
+    });
+    const f = {
+      id, key: emsNo ? 'EMS:' + emsNo : '', keyType: emsNo ? 'EMS_NO' : '', emsNo, ban: S(a[3]), name, company: name,
+      address: S(a[2]), county: S(a[4]), district: S(a[5]), industry: S(a[6]), products: '', lat: a[7], lng: a[8],
+      permits: a[9].map(p => ({ perNo: S(p[0]), type: S(p[1]), sdate: ctx.date(S(p[2])), edate: ctx.date(S(p[3])), sdateRaw: S(p[2]), edateRaw: S(p[3]), conflict: !!p[4] })),
+      units: a[10].map(u => ({ name: S(u[0]), water: u[1], waterUnit: ctx.waterUnit, recycle: u[2], permitNo: S(u[3]) })),
+      discharges, events: a[13].map(e => typeof e === 'number' ? eiaEvent(ctx.items[e]) : e),
+      dataDate: ctx.dataDate, isDemo: false, conflicts: [],
+      rawRows: a[12].map(r => { const values = {}; ctx.rawCols.forEach((c, k) => { values[c] = S(r[k + 1]); }); return { row: r[0], values }; }),
+      sources: [{ label: ctx.sourceLabel, url: ctx.sourceUrl, isDatasetLink: true, recordId: emsNo ? 'EMS_NO ' + emsNo : '', dataDate: ctx.dataDate }]
+    };
+    return applyOverrides(f, a[14]);
+  }
+  const facIndex = (ctx, id) => { const m = typeof id === 'string' && id.startsWith(ctx.id + ':') ? /^\d+$/.exec(id.slice(ctx.id.length + 1)) : null; return m ? Number(m[0]) : null; };
+  function encEia(it, T, ctx) {
+    let m = null;
+    const mi = (it.matchFacIds || []).map(id => facIndex(ctx, id)), ci = (it.candidateFacIds || []).map(id => facIndex(ctx, id));
+    if (mi.length === 1 && mi[0] != null && !ci.length) m = mi[0];
+    else if (!mi.length && ci.length && ci.every(x => x != null)) m = ci;
+    return [T(it.docno), T(it.title), T(it.developer), T(it.baseloc), T(it.county), T(it.district), T(it.doctype), T(it.developtype),
+      T(it.progress), T(it.examorg), T(it.adminorg), T(it.area), T(it.dateRaw), T(it.type), (it.industrial ? 1 : 0) | (it.inactive ? 2 : 0), m];
+  }
+  function decEia(a, S, ctx) {
+    const m = a[15];
+    const matchFacIds = typeof m === 'number' ? [ctx.id + ':' + m] : [];
+    const candidateFacIds = Array.isArray(m) ? m.map(x => ctx.id + ':' + x) : [];
+    const it = {
+      docno: S(a[0]), title: S(a[1]), developer: S(a[2]), baseloc: S(a[3]), county: S(a[4]), district: S(a[5]),
+      doctype: S(a[6]), developtype: S(a[7]), progress: S(a[8]), examorg: S(a[9]), adminorg: S(a[10]), area: S(a[11]),
+      date: ctx.date(S(a[12])), dateRaw: S(a[12]), type: S(a[13]), industrial: !!(a[14] & 1), inactive: !!(a[14] & 2),
+      matchFacIds, candidateFacIds, matchState: matchFacIds.length ? 'matched' : candidateFacIds.length ? 'ambiguous' : 'none'
+    };
+    return applyOverrides(it, a[16]);
+  }
+  function applyOverrides(obj, ov) {
+    if (!isPlainObj(ov)) return obj;
+    Object.assign(obj, ov);
+    if (Array.isArray(ov.$delete)) ov.$delete.forEach(k => { delete obj[k]; });
+    delete obj.$delete;
+    return obj;
+  }
+  /** 比對原物件與規則還原結果，回傳需要原樣保存的欄位（沒有差異時回傳 null）。 */
+  function overridesFor(orig, derived) {
+    const o = {};
+    Object.keys(orig).forEach(k => { if (!sameJson(orig[k], derived[k])) o[k] = orig[k]; });
+    const del = Object.keys(derived).filter(k => !(k in orig));
+    if (del.length) o.$delete = del;
+    return Object.keys(o).length ? o : null;
+  }
+  function decodeCtx(o, S) {
+    const cache = new Map();
+    return {
+      id: o.id, waterUnit: (o.waterUnit || '').trim(), dataDate: o.dataDate, sourceLabel: o.sourceName || o.fileName || '使用者匯入檔案', sourceUrl: o.sourceUrl || '',
+      rawCols: o.rawCols || [], items: [],
+      date: raw => { if (raw == null) return null; let v = cache.get(raw); if (v === undefined) { v = parseDate(raw).iso; cache.set(raw, v); } return v; }
+    };
+  }
+
+  /** 官方資料集物件 → 精簡格式（可直接 JSON.stringify）。 */
+  function compactOfficial(ds) {
+    const { facilities, eia, ...rest } = ds;
+    const rawCols = Object.keys(ds.mapping || {}).filter(k => ds.mapping[k]);
+    const items = (eia && eia.items) || [];
+    const eventIdx = new Map();
+    items.forEach((it, j) => { if (it.matchState === 'matched' && it.matchFacIds && it.matchFacIds.length) { const k = it.matchFacIds[0]; (eventIdx.get(k) || eventIdx.set(k, []).get(k)).push(j); } });
+    const ctx = Object.assign(decodeCtx(ds, x => x), { rawCols, items, eventIdx });
+    // 字串欄位若意外是非字串值，第 1 輪先換成 NaN 讓比對失敗、改由覆寫物件原樣保存
+    const id = x => (typeof x === 'string' || x == null) ? x : NaN;
+    // 第 1 輪：欄位直接放字串，解碼比對求出覆寫物件，並統計字串出現次數
+    const counts = new Map();
+    const count = s => { if (typeof s === 'string') counts.set(s, (counts.get(s) || 0) + 1); return s; };
+    const itemOv = items.map(it => {
+      encEia(it, count, ctx);
+      return overridesFor(it, decEia(encEia(it, id, ctx), id, ctx));
+    });
+    const facOv = facilities.map((f, i) => {
+      encFacility(f, i, count, ctx);
+      return overridesFor(f, decFacility(encFacility(f, i, id, ctx), i, id, ctx));
+    });
+    // 第 2 輪：建立字串表（次數多的在前），欄位改存索引
+    const S = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || (a < b ? -1 : a > b ? 1 : 0));
+    const index = new Map(S.map((s, k) => [s, k]));
+    const T = s => typeof s === 'string' ? index.get(s) : null;
+    const withOv = (arr, ov) => { if (ov) arr.push(ov); return arr; };
+    return Object.assign({ format: COMPACT_FORMAT, v: COMPACT_VERSION }, rest, {
+      rawCols, S,
+      facilities: facilities.map((f, i) => withOv(encFacility(f, i, T, ctx), facOv[i])),
+      eia: eia ? Object.assign({}, eia, { items: items.map((it, j) => withOv(encEia(it, T, ctx), itemOv[j])) }) : eia
+    });
+  }
+  /** 精簡格式 → 原本的資料集物件；舊格式（完整物件）或 null 原樣回傳。 */
+  function expandOfficial(o) {
+    if (!o || o.format !== COMPACT_FORMAT) return o || null;
+    if (o.v !== COMPACT_VERSION) throw new Error('官方資料格式版本 ' + o.v + ' 不支援（需要 ' + COMPACT_VERSION + '），請重新整理頁面或更新程式');
+    const dict = o.S;
+    const S = k => (typeof k === 'number' ? dict[k] : k);
+    const ctx = decodeCtx(o, S);
+    const { format, v, S: _s, rawCols, facilities, eia, ...rest } = o;
+    if (eia) ctx.items = eia.items.map(a => decEia(a, S, ctx));
+    const ds = Object.assign({}, rest, { facilities: facilities.map((a, i) => decFacility(a, i, S, ctx)) });
+    if (eia) ds.eia = Object.assign({}, eia, { items: ctx.items });
     return ds;
   }
   /** 給匯出用的資料模式文字。 */
@@ -808,7 +960,7 @@
     decodeBuffer, parseCSV, parseTable, FIELDS, suggestMapping, validateMapping, buildImportDataset, safeUrl,
     PRODUCTS, PERMIT_DIRECT, defaultProfile, keywordsFor, permitStatus, trendAnalysis, checkExclusion, facilityScale, evaluate,
     evaluateAll, filterBundle, sortBundle, bundleCSV,
-    normalizeEia, normCompany, attachEia, eiaType, modeText,
+    normalizeEia, normCompany, attachEia, eiaEvent, eiaType, modeText, compactOfficial, expandOfficial, COMPACT_FORMAT, COMPACT_VERSION,
     TIER_LABEL, SIGNAL_LABEL, DATE_STATUS_LABEL, dateStatus, filterRows, sortRows, countBy, csvCell, toCSV, leadsCSV, leadMarkdown
   };
 });

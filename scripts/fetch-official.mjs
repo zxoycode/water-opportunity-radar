@@ -9,6 +9,8 @@
  *   MOENV_API_KEY=你的金鑰 node scripts/fetch-official.mjs
  *   OFFLINE_FIXTURES=tests/fixtures node scripts/fetch-official.mjs   # 不連網，用測試檔驗證流程
  *
+ * official.js 存的是精簡格式（core.js compactOfficial；網頁用 expandOfficial 還原），寫檔前檢查實際位元組大小，
+ * 超過 MAX_OFFICIAL_BYTES（預設 45 MB）就報錯停止，避免推送時撞到 GitHub 單檔 100 MB 上限。
  * 只有資料內容變了才重寫檔案；超過 30 天沒變時只更新「上次檢查時間」，讓排程保持活躍。
  * 金鑰只從環境變數讀取，不寫進任何檔案或紀錄。
  */
@@ -34,6 +36,9 @@ const KEY = (process.env.MOENV_API_KEY || '').trim();
 const FIX = process.env.OFFLINE_FIXTURES ? path.resolve(process.env.OFFLINE_FIXTURES) : '';
 const NOW = process.env.FAKE_NOW ? new Date(process.env.FAKE_NOW) : new Date();
 const log = (...a) => console.log('[fetch-official]', ...a);
+// GitHub 單檔上限 100 MB（超過 50 MB 會警告）；official.js 超過這個大小就停止，不寫出任何檔案
+const MAX_BYTES = Number(process.env.MAX_OFFICIAL_BYTES) || 45 * 1024 * 1024;
+const fmtBytes = n => n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function getPage(dataset, offset, extra = {}) {
@@ -99,13 +104,13 @@ async function fetchEms() {
   log('EMS_S_03 共', pages, '頁；分頁邊界重抓', boundaryKeys, '個廠區');
   return rows;
 }
-/** 讓檔案小一點：每條申報序列只留最近 8 期、原始列只留 3 列。 */
+/** 讓檔案小一點：每條申報序列只留最近 8 期、原始列只留 1 列（其餘欄位已整理在廠區、許可、單元、申報裡）。 */
 function trimDataset(ds) {
   ds.facilities.forEach(f => {
     const groups = {};
     f.discharges.forEach(d => { (groups[d.kind + '|' + d.outlet + '|' + d.item] = groups[d.kind + '|' + d.outlet + '|' + d.item] || []).push(d); });
     f.discharges = Object.values(groups).flatMap(list => list.sort((a, b) => String(a.start || a.startRaw).localeCompare(String(b.start || b.startRaw))).slice(-8));
-    f.rawRows = f.rawRows.slice(0, 3);
+    f.rawRows = f.rawRows.slice(0, 1);
   });
   return ds;
 }
@@ -152,7 +157,8 @@ async function main() {
 
   const hash = hashRows(ems, eiaRaw);
   const today = C.iso(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate()));
-  if (prev && prev.hash === hash) {
+  // 檔案格式版本不同時即使資料沒變也要重寫（例如舊的完整格式 → 精簡格式）
+  if (prev && prev.hash === hash && prev.format === C.COMPACT_VERSION) {
     const last = prev.lastCheckedAt ? new Date(prev.lastCheckedAt) : new Date(0);
     if (NOW - last > 30 * 864e5) {
       prev.lastCheckedAt = NOW.toISOString();
@@ -189,13 +195,19 @@ async function main() {
   trimDataset(ds);
 
   const meta = {
-    fetchedAt: NOW.toISOString(), lastCheckedAt: NOW.toISOString(), hash, dataDate,
+    fetchedAt: NOW.toISOString(), lastCheckedAt: NOW.toISOString(), hash, format: C.COMPACT_VERSION, dataDate,
     emsRows: ems.length, facilities: ds.facilities.length, eiaRows: eiaRaw.length, eiaKept: ds.eia.items.length,
     eiaMatched: ds.eia.matched, fields: headers
   };
-  const js = '/* 自動產生，請勿手動編輯。來源：環境部公開資料（政府資料開放授權條款第 1 版）。抓取時間 ' + meta.fetchedAt + ' */\nwindow.WROfficial = ' + JSON.stringify(ds) + ';\n';
+  const js = '/* 自動產生，請勿手動編輯。來源：環境部公開資料（政府資料開放授權條款第 1 版）。抓取時間 ' + meta.fetchedAt + ' */\nwindow.WROfficial = ' + JSON.stringify(C.compactOfficial(ds)) + ';\n';
+  const bytes = Buffer.byteLength(js, 'utf8');
+  log('official.js 大小', fmtBytes(bytes), '（' + bytes + ' bytes，上限 ' + fmtBytes(MAX_BYTES) + '）');
+  if (bytes > MAX_BYTES) {
+    throw new Error('official.js 有 ' + fmtBytes(bytes) + '（' + bytes + ' bytes），超過 ' + fmtBytes(MAX_BYTES) + ' 安全上限；' +
+      'GitHub 單檔上限 100 MB，推送會被拒絕（GH001）。已停止，沒有寫出 official.js 與 official-meta.json。');
+  }
   await writeFile(path.join(OUT_DIR, 'official.js'), js);
   await writeFile(metaPath, JSON.stringify(meta, null, 2) + '\n');
-  log('完成：', ds.facilities.length, '個廠區，環評', ds.eia.items.length, '件（對應到廠區', ds.eia.matched, '件），檔案', Math.round(js.length / 1024), 'KB');
+  log('完成：', ds.facilities.length, '個廠區，環評', ds.eia.items.length, '件（對應到廠區', ds.eia.matched, '件），檔案', fmtBytes(bytes));
 }
 main().catch(e => { console.error('[fetch-official] 失敗：', e.message); process.exit(1); });

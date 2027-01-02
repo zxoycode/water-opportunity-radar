@@ -88,6 +88,8 @@ async function fetchEms() {
   log('只抓申報起始日晚於', cutoff, '的資料');
   const recent = r => { const d = C.parseDate(r.emi_sdate).iso; return d && d > cutoff; };
   const { rows, pages, boundaryKeys } = await fetchSortedPages({
+    // 一次只送一個請求：實測同時送 3 個時，官方伺服器偶爾回錯頁（少了約 30 個廠區），一次一個則兩次結果完全相同
+    concurrency: 1,
     keyOf: r => r.ems_no,
     getPage: async offset => (await getPage('ems_s_03', offset, { ...base, sort: 'ems_no asc', filters: 'emi_sdate,GR,' + cutoff })).records,
     refetchKey: async ems => {

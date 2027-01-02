@@ -447,3 +447,24 @@ test('自動抓取腳本：official.js 超過大小上限時報錯停止，不�
   assert.equal(fs.existsSync(path.join(out, 'official.js')), false);
   assert.equal(fs.existsSync(path.join(out, 'official-meta.json')), false);
 });
+
+test('分頁抓取：伺服器偶爾回錯頁時會偵測並重抓；一直錯就停止', async () => {
+  const { fetchSortedPages } = await import('../scripts/paging.mjs');
+  const truth = [];
+  for (let f = 0; f < 50; f++) for (let j = 0; j < 7; j++) truth.push({ ems_no: 'E' + String(f).padStart(3, '0'), seq: j });
+  const pageSize = 20;
+  let wrongOnce = new Set([40, 120, 200]); // 這幾頁第一次回成別頁的內容
+  const res = await fetchSortedPages({
+    pageSize, keyOf: r => r.ems_no,
+    getPage: async off => {
+      if (wrongOnce.has(off)) { wrongOnce.delete(off); return truth.slice(0, pageSize); }
+      return truth.slice(off, off + pageSize);
+    },
+    refetchKey: async k => truth.filter(r => r.ems_no === k)
+  });
+  const sig = r => r.ems_no + '#' + r.seq;
+  assert.deepEqual(res.rows.map(sig).sort(), truth.map(sig).sort());
+  await assert.rejects(fetchSortedPages({ pageSize, keyOf: r => r.ems_no,
+    getPage: async off => off === 60 ? truth.slice(0, pageSize) : truth.slice(off, off + pageSize),
+    refetchKey: async () => [] }), /順序錯誤/);
+});

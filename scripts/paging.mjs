@@ -6,9 +6,11 @@
  * 就丟掉那個廠區已抓到的列，改用 refetchKey 單獨整批重抓，確保不漏不重。
  * 預設一次一個請求：同時多個請求時官方伺服器偶爾回錯頁。
  */
+// 官方伺服器排序不分大小寫（資料裡有少數小寫的管制編號，例如 i2601031），比較時一律轉大寫
+const norm = v => String(v == null ? '' : v).toUpperCase();
 function pageInOrder(recs, prevPage, keyOf) {
-  for (let j = 1; j < recs.length; j++) if (String(keyOf(recs[j - 1])) > String(keyOf(recs[j]))) return false;
-  if (prevPage && prevPage.length && recs.length && String(keyOf(prevPage[prevPage.length - 1])) > String(keyOf(recs[0]))) return false;
+  for (let j = 1; j < recs.length; j++) if (norm(keyOf(recs[j - 1])) > norm(keyOf(recs[j]))) return false;
+  if (prevPage && prevPage.length && recs.length && norm(keyOf(prevPage[prevPage.length - 1])) > norm(keyOf(recs[0]))) return false;
   return true;
 }
 
@@ -34,13 +36,19 @@ export async function fetchSortedPages({ getPage, refetchKey, keyOf, pageSize = 
   }
   if (!done) throw new Error('超過上限 ' + maxRows + ' 列仍未抓完，停止（不覆蓋既有檔案）');
 
-  const boundary = new Set();
+  // 邊界廠區：以大寫比對，但重抓時用原本的寫法查詢（伺服器的「等於」篩選可能分大小寫）
+  const boundary = new Map();
   for (let i = 0; i + 1 < pages.length; i++) {
     const a = pages[i], b = pages[i + 1];
-    if (a.length && b.length && keyOf(a[a.length - 1]) === keyOf(b[0])) boundary.add(keyOf(b[0]));
+    if (a.length && b.length && norm(keyOf(a[a.length - 1])) === norm(keyOf(b[0]))) {
+      const k = norm(keyOf(b[0]));
+      const originals = boundary.get(k) || new Set();
+      [...a, ...b].forEach(r => { if (norm(keyOf(r)) === k) originals.add(String(keyOf(r))); });
+      boundary.set(k, originals);
+    }
   }
-  const rows = pages.flat().filter(r => !boundary.has(keyOf(r)));
-  const keys = [...boundary];
+  const rows = pages.flat().filter(r => !boundary.has(norm(keyOf(r))));
+  const keys = [...boundary.values()].flatMap(set => [...set]);
   for (let i = 0; i < keys.length; i += concurrency) {
     const chunk = await Promise.all(keys.slice(i, i + concurrency).map(k => refetchKey(k)));
     chunk.forEach(list => rows.push(...list));

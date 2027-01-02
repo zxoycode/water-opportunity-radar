@@ -474,3 +474,16 @@ test('分頁抓取：伺服器偶爾回錯頁時會偵測並重抓；一直錯�
     getPage: async off => off === 60 ? truth.slice(0, pageSize) : truth.slice(off, off + pageSize),
     refetchKey: async () => [] }), /順序錯誤/);
 });
+
+test('分頁抓取：伺服器排序不分大小寫（含小寫管制編號）時不誤判為錯頁', async () => {
+  const { fetchSortedPages } = await import('../scripts/paging.mjs');
+  // 伺服器的順序：i2601031 排在 I2601102 前面（不分大小寫），且剛好跨頁
+  const keys = ['H0000001', 'H0000002', 'i2601031', 'I2601102', 'i2602690', 'I2602707', 'J0000001', 'J0000002'];
+  const truth = keys.map(k => ({ emsno: k }));
+  const res = await fetchSortedPages({
+    pageSize: 3, keyOf: r => r.emsno,
+    getPage: async off => truth.slice(off, off + 3),
+    refetchKey: async k => truth.filter(r => r.emsno === k)
+  });
+  assert.deepEqual(res.rows.map(r => r.emsno).sort(), keys.slice().sort());
+});

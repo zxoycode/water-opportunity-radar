@@ -242,6 +242,8 @@ svg.chart text{font:12px var(--num);fill:var(--muted)}
 .checks{display:flex;flex-wrap:wrap;gap:6px}
 .checks label{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:20px;padding:4px 12px;cursor:pointer;min-height:36px;font-size:14px;background:var(--panel)}
 .checks label:has(input:checked){background:var(--hi);border-color:var(--sea2)}
+.checks.tall{max-height:340px;overflow:auto;padding:2px;margin-top:8px;align-content:flex-start}
+.checks label[hidden]{display:none}
 .sticky-save{position:sticky;bottom:0;background:var(--panel);border-top:1px solid var(--line);padding:12px;margin-top:16px;border-radius:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;box-shadow:0 -4px 14px rgba(0,0,0,.06)}
 
 /* 資料 */

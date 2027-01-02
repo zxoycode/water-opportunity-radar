@@ -127,7 +127,8 @@ async function fetchIndustry() {
   const map = new Map();
   for (const r of rows) {
     const k = String(r.emsno || '').trim().toUpperCase(), name = String(r.industryname || '').trim();
-    if (k && name) map.set(k, name);
+    // 官方偶爾把空值寫成文字 NULL，當作沒填
+    if (k && name && !/^(null|none|n\/a|-+)$/i.test(name)) map.set(k, name);
   }
   return map;
 }

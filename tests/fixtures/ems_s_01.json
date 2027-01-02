@@ -1,6 +1,27 @@
 [
-  { "emsno": "TEST-A0001", "industryid": "1810", "industryname": "測試虛構化學原材料製造業" },
-  { "emsno": "TEST-B0001", "industryid": "2611", "industryname": "測試虛構半導體製造業" },
-  { "emsno": "TEST-B0002", "industryid": "", "industryname": "" },
-  { "emsno": "TEST-Z9999", "industryid": "0000", "industryname": "測試虛構不在許可資料中的廠" }
+  {
+    "emsno": "TEST-A0001",
+    "industryid": "1810",
+    "industryname": "測試虛構化學原材料製造業"
+  },
+  {
+    "emsno": "TEST-B0001",
+    "industryid": "2611",
+    "industryname": "測試虛構半導體製造業"
+  },
+  {
+    "emsno": "TEST-B0002",
+    "industryid": "",
+    "industryname": ""
+  },
+  {
+    "emsno": "TEST-Z9999",
+    "industryid": "0000",
+    "industryname": "測試虛構不在許可資料中的廠"
+  },
+  {
+    "emsno": "TEST-B0002",
+    "industryid": "",
+    "industryname": "NULL"
+  }
 ]

@@ -116,6 +116,12 @@
   const link = (url, text) => url && /^https:\/\//i.test(url) ? '<a href="' + h(url) + '" target="_blank" rel="noopener noreferrer">' + h(text || url) + '</a>' : h(text || '');
   const fmtDate = s => s ? h(s) : '<span class="muted">未知</span>';
   const opt = (v, label, cur) => '<option value="' + h(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + h(label) + '</option>';
+  /** 產業清單：依廠區數多→少排序（「未提供」放最後），回傳 [[名稱, 數量], …]。官方行業別有數百種，照筆畫排很難找。 */
+  const industryCounts = rows => {
+    const m = new Map();
+    rows.forEach(r => { const k = r.fac.industry || '未提供'; m.set(k, (m.get(k) || 0) + 1); });
+    return [...m].sort((a, b) => (a[0] === '未提供') - (b[0] === '未提供') || b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hant'));
+  };
   const modeLabel = d => d.kind === 'demo' ? '示範資料' : d.kind === 'official' ? '環境部公開資料' : '使用者匯入';
   const modeBadge = d => d.kind === 'demo' ? 'b-demo' : d.kind === 'official' ? 'b-official' : 'b-import';
   const fileTag = d => d.kind === 'demo' ? '示範資料' : d.kind === 'official' ? '官方資料' : '匯入資料';
@@ -266,12 +272,12 @@
     const d = ds(); if (!d) return noData();
     const all = allRows(), f = state.f;
     const counties = [...new Set(all.map(r => r.fac.county || ''))].sort((a, b) => C.COUNTIES.indexOf(a) - C.COUNTIES.indexOf(b));
-    const inds = [...new Set(all.map(r => r.fac.industry || '未提供'))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+    const inds = industryCounts(all);
     const sel = (k, label, opts) => '<label class="f"><span>' + label + '</span><select id="f-' + k + '" data-f="' + k + '">' + opt('', '全部', f[k]) + opts.map(o => opt(o[0], o[1], f[k])).join('') + '</select></label>';
     return '<section class="card"><div class="filters">' +
       '<label class="f fq"><span>搜尋名稱、統編、管制事業編號或關鍵字</span><input type="search" id="f-q" data-f="q" value="' + h(f.q) + '" placeholder="例如：污泥、DEMO-E0001、彰化" autocomplete="off"></label>' +
       sel('county', '縣市', counties.map(c => c ? [c, c] : ['__none', '位置未確認'])) +
-      sel('industry', '產業', inds.map(i => [i, i])) +
+      sel('industry', '產業（依廠區數排序）', inds.map(([i, n]) => [i, i + '（' + n + '）'])) +
       sel('signal', '訊號類型', SIG_ORDER.map(t => [t, C.SIGNAL_LABEL[t]])) +
       sel('tier', '優先級', [['priority', '優先研究 75–100'], ['review', '待確認 50–74'], ['low', '低優先 0–49']]) +
       sel('confidence', '證據信心', [['高', '高'], ['中', '中'], ['低', '低']]) +
@@ -617,12 +623,12 @@
     const kws = (p.keywordsByProduct[p.productId] && p.keywordsByProduct[p.productId].length) ? p.keywordsByProduct[p.productId] : prod.keywords;
     const rows = allRows();
     const ccount = c => rows.filter(r => r.fac.county === c).length;
-    const inds = [...new Set(rows.map(r => r.fac.industry || '未提供'))].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+    const inds = industryCounts(rows).filter(([c]) => c !== '未提供');
     const dirty = JSON.stringify(p) !== JSON.stringify(state.profile);
     let html = '<section class="card"><h2>我販售的產品／服務</h2><div class="prods">' + C.PRODUCTS.map(x => '<label class="prod"><input type="radio" name="prod" value="' + x.id + '" data-p="productId"' + (x.id === p.productId ? ' checked' : '') + '><span><b>' + h(x.name) + '</b><br><small>' + h(x.keywords.slice(0, 4).join('、')) + '</small></span></label>').join('') + '</div>' +
       '<label class="f mt"><span>匹配關鍵字（以逗號或頓號分隔；用於處理單元名稱與計畫文件）</span><textarea id="p-kw" data-p="keywords">' + h(kws.join('、')) + '</textarea></label><div class="row mt"><button class="btn sm" data-act="kw-reset">恢復「' + h(prod.name) + '」預設關鍵字</button><span class="note">關鍵字只代表「相關」，不保證技術適用。</span></div></section>';
     html += '<section class="grid g2 mt"><div class="card"><h2>服務地區</h2><p class="note">不勾選代表不限地區。勾選後，地區外或位置未確認的廠區會被排除。</p><div class="checks">' + C.COUNTIES.map(c => '<label><input type="checkbox" data-p="region" value="' + c + '"' + (p.regions.includes(c) ? ' checked' : '') + '>' + c + (ccount(c) ? ' <span class="num muted">' + ccount(c) + '</span>' : '') + '</label>').join('') + '</div></div>';
-    html += '<div class="card"><h2>適合的產業</h2><p class="note">不勾選代表不限產業。勾選後，僅產業相關（無設施或文件證據）的廠區可得 8 分但上限 49 分。</p><div class="checks">' + (inds.length ? inds.map(c => '<label><input type="checkbox" data-p="industry" value="' + h(c) + '"' + (p.industries.includes(c) ? ' checked' : '') + '>' + h(c) + '</label>').join('') : '<span class="note">目前資料集沒有產業欄位。</span>') + '</div></div></section>';
+    html += '<div class="card"><h2>適合的產業</h2><p class="note">不勾選代表不限產業。勾選後，僅產業相關（無設施或文件證據）的廠區可得 8 分但上限 49 分。</p>' + (inds.length > 12 ? '<label class="f"><span>搜尋產業（共 ' + inds.length + ' 種，依廠區數排序；已勾選的會一直顯示）</span><input type="search" id="p-indq" data-indq="1" placeholder="例如：電子、食品、畜牧" autocomplete="off"></label>' : '') + '<div class="checks' + (inds.length > 12 ? ' tall' : '') + '" id="p-inds">' + (inds.length ? inds.map(([c, n]) => '<label data-ind="' + h(c) + '"><input type="checkbox" data-p="industry" value="' + h(c) + '"' + (p.industries.includes(c) ? ' checked' : '') + '>' + h(c) + ' <span class="num muted">' + n + '</span></label>').join('') : '<span class="note">目前資料集沒有產業欄位。</span>') + '</div></div></section>';
     html += '<section class="grid g3 mt"><div class="card"><h2>最小規模（選配）</h2><div class="row"><input type="number" min="0" id="p-min" data-p="minValue" value="' + h(p.minScale.value == null ? '' : p.minScale.value) + '" style="flex:1" aria-label="最小處理水量"><select id="p-unit" data-p="minUnit" style="width:110px" aria-label="規模單位">' + ['CMD', 'CMH'].map(u => opt(u, u, p.minScale.unit)).join('') + '</select></div><p class="note">以處理設施處理水量判斷；只有單位已確認且相同時才套用，缺單位時不套用也不加分。</p></div>' +
       '<div class="card"><h2>排除條件</h2><label class="f"><span>名稱或產業含以下關鍵字時排除</span><input type="text" id="p-ex" data-p="excludes" value="' + h(p.excludes.join('、')) + '" placeholder="例如：畜牧、洗衣"></label></div>' +
       '<div class="card"><h2>許可期限視窗</h2><select id="p-win" data-p="permitWindow" aria-label="許可期限視窗">' + [90, 180].map(n => opt(n, n + ' 天內', p.permitWindow)).join('') + '</select><p class="note">截止日在視窗內、且沒有較新許可的廠區才產生期限訊號。</p></div></section>';
@@ -861,6 +867,11 @@
     if (el.dataset.bf === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.bf.q = el.value; state.bpage = 1; renderOnestopResults(); }, 180); return; }
     if (el.dataset.f === 'q') { clearTimeout(qTimer); qTimer = setTimeout(() => { state.f.q = el.value; state.page = 1; renderRadarResults(); }, 180); return; }
     if (el.dataset.w === 'note') { clearTimeout(qTimer); qTimer = setTimeout(() => { const r = rowById(el.dataset.id); if (r) { setWatch(r.fac, { note: el.value, starred: true }); renderChrome(); } }, 400); return; }
+    if (el.dataset.indq) {
+      const q = el.value.trim().toLowerCase();
+      $$('#p-inds label[data-ind]').forEach(l => { const cb = l.querySelector('input'); l.hidden = !!q && !cb.checked && !l.dataset.ind.toLowerCase().includes(q); });
+      return;
+    }
     if (el.dataset.p === 'keywords' || el.dataset.p === 'minValue' || el.dataset.p === 'excludes') { readProfileForm(); updateSaveBar(); return; }
     if (el.dataset.imp && state.draft) state.draft.meta[el.dataset.imp] = el.value.trim();
   });

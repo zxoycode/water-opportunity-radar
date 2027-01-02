@@ -285,6 +285,12 @@ test('自動抓取腳本：離線測試檔可產生資料，第二次無變更�
   assert.equal(d.facilities.length, 3);
   assert.equal(d.dataDate, '2026-12-03', '資料日期取自官方 importdate');
   assert.equal(d.eia.items.length, 4, '非工業且未對應的道路案被濾掉');
+  // 產業別來自 EMS_S_01，用管制編號對應；官方沒填的維持空白，不猜
+  const indOf = ems => (d.facilities.find(f => f.emsNo === ems) || {}).industry;
+  assert.equal(indOf('TEST-A0001'), '測試虛構化學原材料製造業');
+  assert.equal(indOf('TEST-B0001'), '測試虛構半導體製造業');
+  assert.equal(indOf('TEST-B0002'), '', '官方未填產業別時不補值');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'official-meta.json'), 'utf8')).industryMatched, 2);
   const mtime = fs.statSync(path.join(out, 'official.js')).mtimeMs;
   const second = execFileSync(process.execPath, [script], { env, encoding: 'utf8' });
   assert.ok(second.includes('沒有變更'));

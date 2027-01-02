@@ -4,6 +4,7 @@
  * 資料集：
  *   EMS_S_03 水污染源許可及申報資料（官方標示約每 3 個月更新）
  *   EIA_P_12 環評主管機關受理審查之環境影響評估報告書（不定期更新）
+ *   EMS_S_01 環境保護許可管理系統對象基本資料（只用來補「行業別」，每日更新）
  *
  * 用法：
  *   MOENV_API_KEY=你的金鑰 node scripts/fetch-official.mjs
@@ -106,6 +107,31 @@ async function fetchEms() {
   log('EMS_S_03 共', pages, '頁；分頁邊界重抓', boundaryKeys, '個廠區');
   return rows;
 }
+/** 產業別：EMS_S_01（環境保護許可管理系統對象基本資料）用同一個管制編號對應。
+ *  只取水污列管（iswater=1，約 14.5 萬列）與三個欄位；管制編號不重複，依它排序分頁即穩定。
+ *  回傳 Map：管制編號 → 行業別名稱（官方沒填的就不放，不猜）。 */
+async function fetchIndustry() {
+  let rows;
+  if (FIX) {
+    try { rows = JSON.parse(await readFile(path.join(FIX, 'ems_s_01.json'), 'utf8')); } catch { rows = []; }
+  } else {
+    const base = { fields: 'emsno,industryid,industryname' };
+    ({ rows } = await fetchSortedPages({
+      concurrency: 1,
+      keyOf: r => r.emsno,
+      getPage: async offset => (await getPage('ems_s_01', offset, { ...base, sort: 'emsno asc', filters: 'iswater,EQ,1' })).records,
+      refetchKey: async k => (await getPage('ems_s_01', 0, { ...base, filters: 'emsno,EQ,' + k })).records,
+      log: (...a) => log('EMS_S_01', ...a)
+    }));
+  }
+  const map = new Map();
+  for (const r of rows) {
+    const k = String(r.emsno || '').trim().toUpperCase(), name = String(r.industryname || '').trim();
+    if (k && name) map.set(k, name);
+  }
+  return map;
+}
+
 /** 讓檔案小一點：每條申報序列只留最近 8 期、原始列只留 1 列（其餘欄位已整理在廠區、許可、單元、申報裡）。 */
 function trimDataset(ds) {
   ds.facilities.forEach(f => {
@@ -157,6 +183,22 @@ async function main() {
   catch (e) { if (e.fatal) throw e; log('環評資料抓取失敗，這次只更新許可資料：', e.message); }
   if (!ems.length) throw new Error('EMS_S_03 沒有任何資料，停止（不覆蓋既有檔案）');
 
+  // 補產業別：抓不到時不影響其他資料，只是產業顯示「未提供」
+  let industryMatched = 0;
+  try {
+    log('抓取 EMS_S_01（產業別）…');
+    const ind = await fetchIndustry();
+    const facs = new Set(), hit = new Set();
+    for (const r of ems) {
+      const k = String(r.ems_no || '').trim().toUpperCase();
+      facs.add(k);
+      const name = ind.get(k);
+      if (name) { r.ind_name = name; hit.add(k); } else if (r.ind_name == null) r.ind_name = '';
+    }
+    industryMatched = hit.size;
+    log('EMS_S_01 有產業別', ind.size, '筆；對應到', hit.size, '/', facs.size, '個廠區');
+  } catch (e) { if (e.fatal) throw e; log('產業別抓取失敗，這次不補產業別：', e.message); }
+
   const hash = hashRows(ems, eiaRaw);
   const today = C.iso(new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate()));
   // 檔案格式版本不同時即使資料沒變也要重寫（例如舊的完整格式 → 精簡格式）
@@ -199,7 +241,7 @@ async function main() {
   const meta = {
     fetchedAt: NOW.toISOString(), lastCheckedAt: NOW.toISOString(), hash, format: C.COMPACT_VERSION, dataDate,
     emsRows: ems.length, facilities: ds.facilities.length, eiaRows: eiaRaw.length, eiaKept: ds.eia.items.length,
-    eiaMatched: ds.eia.matched, fields: headers
+    eiaMatched: ds.eia.matched, industryMatched, fields: headers
   };
   const js = '/* 自動產生，請勿手動編輯。來源：環境部公開資料（政府資料開放授權條款第 1 版）。抓取時間 ' + meta.fetchedAt + ' */\nwindow.WROfficial = ' + JSON.stringify(C.compactOfficial(ds)) + ';\n';
   const bytes = Buffer.byteLength(js, 'utf8');

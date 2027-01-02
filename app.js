@@ -178,7 +178,7 @@
       strip.innerHTML = '<b>示範資料</b><span>畫面中 ' + d.facilities.length + ' 個廠區皆為虛構的「示範工廠」，日期依今天相對產生，不代表任何真實企業、許可或採購。要使用官方資料，請到「資料來源」匯入。</span>';
     } else if (d && d.kind === 'official') {
       strip.className = 'mode-strip official';
-      strip.innerHTML = '<b>環境部公開資料</b><span>水污染源許可及申報資料（EMS_S_03）＋環評書件（EIA_P_12）｜資料日期 ' + h(d.dataDate || '未知') + '｜抓取 ' + h((d.fetchedAt || '').slice(0, 10)) + '｜每天早上自動檢查，官方約每 3 個月更新。公開資料不代表違規或採購需求；環評案以開發單位名稱比對，需人工確認。</span>';
+      strip.innerHTML = '<b>環境部公開資料</b><span>水污染源許可及申報資料（EMS_S_03）＋環評書件（EIA_P_12）＋產業別（EMS_S_01）｜資料日期 ' + h(d.dataDate || '未知') + '｜抓取 ' + h((d.fetchedAt || '').slice(0, 10)) + '｜每天早上自動檢查，官方約每 3 個月更新。公開資料不代表違規或採購需求；環評案以開發單位名稱比對，需人工確認。</span>';
     } else if (d) {
       strip.className = 'mode-strip import';
       strip.innerHTML = '<b>使用者匯入資料</b><span>來源：' + h(d.sourceName || d.fileName || '未填') + '｜資料日期 ' + h(d.dataDate || '未填') + '｜匯入內容未經本工具驗證為官方資料，請自行核對授權與更新日期。</span>';

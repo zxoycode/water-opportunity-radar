@@ -1,5 +1,5 @@
 :root{
-  color-scheme:light dark;
+  color-scheme:light;   /* 固定淺色：不跟手機／電腦的深色模式切換 */
   --bg:light-dark(#f4f7f8,#0a141b);
   --panel:light-dark(#ffffff,#0f1e28);
   --line:light-dark(#dfe6ea,#1f3341);
@@ -17,7 +17,6 @@
   --num:"Space Grotesk","Noto Sans TC",system-ui,sans-serif;
 }
 :root[data-theme=light]{color-scheme:light}
-:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;overflow-x:clip}

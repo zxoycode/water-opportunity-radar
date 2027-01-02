@@ -1,4 +1,4 @@
-/* 水處理商機雷達 — 介面層。所有來自資料的值一律經 h() 跳脫後才放進 HTML。 */
+/* 環境工程商機雷達 — 介面層。所有來自資料的值一律經 h() 跳脫後才放進 HTML。 */
 {
   'use strict';
   const C = window.WRCore, D = window.WRDemo, SAMPLE = window.WRSample && window.WRSample.SAMPLE_CSV;
@@ -157,7 +157,7 @@
   /* ---------- 頁首 ---------- */
   function renderChrome() {
     const d = ds();
-    document.title = VIEWS[state.view] + '｜水處理商機雷達';
+    document.title = VIEWS[state.view] + '｜環境工程商機雷達';
     $('#pageTitle').textContent = VIEWS[state.view];
     $$('#nav a').forEach(a => { if (a.dataset.v === state.view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     const n = watchEntries().length; $('#navWatch').textContent = n ? n : '';
@@ -579,7 +579,7 @@
       else if (l.trim()) out += '<p>' + h(l) + '</p>';
     });
     close(0);
-    return '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + h(title) + '</title><style>body{font:15px/1.6 "Noto Sans TC","Microsoft JhengHei",sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#0d2330}h1{font-size:24px;border-bottom:3px solid #0b3954;padding-bottom:8px}h2{font-size:17px;color:#0b3954;margin-top:22px}blockquote{margin:6px 0;padding:6px 12px;background:#fff3d9;color:#7a4a00;border-radius:6px}li{margin:2px 0}@media print{body{margin:0}}</style></head><body>' + out + '<p style="color:#566b78;font-size:12px;margin-top:30px">由「水處理商機雷達」產生。請以瀏覽器列印功能輸出 PDF。</p></body></html>';
+    return '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + h(title) + '</title><style>body{font:15px/1.6 "Noto Sans TC","Microsoft JhengHei",sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#0d2330}h1{font-size:24px;border-bottom:3px solid #0b3954;padding-bottom:8px}h2{font-size:17px;color:#0b3954;margin-top:22px}blockquote{margin:6px 0;padding:6px 12px;background:#fff3d9;color:#7a4a00;border-radius:6px}li{margin:2px 0}@media print{body{margin:0}}</style></head><body>' + out + '<p style="color:#566b78;font-size:12px;margin-top:30px">由「環境工程商機雷達」產生。請以瀏覽器列印功能輸出 PDF。</p></body></html>';
   }
 
   /* ---------- 追蹤清單 ---------- */
@@ -735,8 +735,8 @@
 
   /* ---------- 設定匯出／匯入 ---------- */
   function exportConfig() {
-    const data = { app: '水處理商機雷達', version: 1, exportedAt: new Date().toISOString(), profile: state.profile, watch: state.watch };
-    saveFile('水處理商機雷達_設定與追蹤_' + TODAY + '.json', JSON.stringify(data, null, 2), 'application/json');
+    const data = { app: '環境工程商機雷達', version: 1, exportedAt: new Date().toISOString(), profile: state.profile, watch: state.watch };
+    saveFile('環境工程商機雷達_設定與追蹤_' + TODAY + '.json', JSON.stringify(data, null, 2), 'application/json');
   }
   function importConfig() {
     modal('匯入設定與追蹤清單', '<p class="note">貼上先前匯出的 JSON 內容。會取代目前的產品設定，並合併追蹤清單。</p><textarea id="cfgText" aria-label="設定 JSON"></textarea>', [{ label: '匯入', cls: 'primary', value: 'ok' }, { label: '取消', value: null }]);

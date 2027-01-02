@@ -12,4 +12,4 @@ http.createServer(async (req, res) => {
   if (!file.startsWith(normalize(root))) { res.writeHead(403); return res.end(); }
   try { const body = await readFile(file); res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream' }); res.end(body); }
   catch { res.writeHead(404); res.end('Not found'); }
-}).listen(port, '127.0.0.1', () => console.log('水處理商機雷達：http://127.0.0.1:' + port));
+}).listen(port, '127.0.0.1', () => console.log('環境工程商機雷達：http://127.0.0.1:' + port));

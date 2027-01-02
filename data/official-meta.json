@@ -1,7 +1,7 @@
 {
-  "fetchedAt": "2027-01-02T06:28:04.281Z",
-  "lastCheckedAt": "2027-01-02T06:28:04.281Z",
-  "hash": "aed3f44acd99ae3a984acc29913278715eca2ed05c6bc74e518fe32bd546a638",
+  "fetchedAt": "2027-01-02T08:49:24.773Z",
+  "lastCheckedAt": "2027-01-02T08:49:24.773Z",
+  "hash": "09065e917fa995ef3dff1db681e700be658ceb7f7af33b0b677d725c04c62e93",
   "format": 2,
   "dataDate": "2027-01-02",
   "emsRows": 368963,
@@ -9,6 +9,7 @@
   "eiaRows": 359,
   "eiaKept": 106,
   "eiaMatched": 27,
+  "industryMatched": 8694,
   "fields": [
     "ems_no",
     "fac_name",
@@ -31,6 +32,7 @@
     "emi_value",
     "emi_units",
     "longitude",
-    "latitude"
+    "latitude",
+    "ind_name"
   ]
 }
